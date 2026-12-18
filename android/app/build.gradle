@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Optional release signing. Without these, the APK is signed with the debug
+// key, which is fine for sharing with friends (Android will say "unknown app").
+//   SOVEREIGN_KEYSTORE=/path/key.jks SOVEREIGN_KEYSTORE_PASSWORD=... SOVEREIGN_KEY_ALIAS=... SOVEREIGN_KEY_PASSWORD=...
+def keystorePath = System.getenv("SOVEREIGN_KEYSTORE")
+
+android {
+    namespace 'io.github.dhruvpurohitvit.sovereign'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.dhruvpurohitvit.sovereign'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("SOVEREIGN_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("SOVEREIGN_KEY_ALIAS")
+                keyPassword System.getenv("SOVEREIGN_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystorePath ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

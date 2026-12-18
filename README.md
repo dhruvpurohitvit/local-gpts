@@ -51,38 +51,80 @@ Teams that handle confidential data (banks, hospitals, legal and government team
 
 ## Quick start
 
-You need Python 3.10+, Node.js 18+, [Ollama](https://ollama.com) and (for code execution) Docker.
+### Windows: double-click
+
+1. Download this repository: **Code → Download ZIP** (or a release zip, which already has the web app built), and unzip it.
+2. Double-click **`Start Sovereign.bat`**.
+
+### macOS / Linux
 
 ```bash
-git clone https://github.com/dhruvpurohitvit/local-gpts.git
-cd local-gpts
-
-# 1. Python dependencies
-python -m venv .venv
-source .venv/bin/activate            # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# 2. Models for your GPU (detects VRAM and pulls the right ones)
-python -m backend.setup_models
-
-# 3. Local embedding model for document search (one-time, needs internet)
-python download_model.py
-
-# 4. Build the web app
-cd frontend-react && npm install && npm run build && cd ..
-
-# 5. Start
-python -m backend.serve
+git clone <this repository> && cd <folder>
+./start.sh
 ```
 
-Open **http://localhost:8000** on the computer. On a fresh install you will be asked to **create the owner account**. There is no default password.
+The first run sets up everything and tells you what it is doing:
+
+| Step | What happens |
+|---|---|
+| 1 | Creates a private Python environment (`.venv`). Nothing is installed system-wide. |
+| 2 | Installs the Python packages (a few minutes, once). |
+| 3 | Builds the web app (offers to install Node.js if it is missing; release zips skip this step). |
+| 4 | Installs and starts **Ollama**, which runs the models (offers to install it with winget / Homebrew / the official script). |
+| 5 | Downloads the models that fit your GPU, chosen from its memory (several GB, once). |
+| 6 | Downloads the small document-search model. |
+| 7 | Checks for Docker. Without it, everything works except running code. |
+| 8 | Asks whether friends on other networks should reach you. If yes, it sets up a free Tailscale Funnel address. |
+
+Then it starts Sovereign **in the background** and opens it in its own window. On a fresh install you first **create the owner account** (there is no default password). Windows may ask whether to allow Python on your network; allow it for private networks so phones can connect.
+
+Later runs start in seconds. A **tray icon** (menu bar on macOS) stays while it runs:
+
+- **Open Sovereign AI**
+- **Invite friends / host dashboard**
+- **Pause guests**: your own messages keep running
+- **Start when I sign in**: runs at login with no window
+- **Open logs folder** · **Quit**
+
+You can also use these commands: `python sovereign.py status`, `stop`, `setup`, `autostart on|off`, and options `--skip-models`, `--internet`, `--no-window`.
+
+<details>
+<summary>Manual setup (for development)</summary>
+
+```bash
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m backend.setup_models                        # models for your GPU
+python download_model.py                              # document-search model
+cd frontend-react && npm install && npm run build && cd ..
+python -m backend.serve                               # or: cd frontend-react && npm run dev
+```
+</details>
+
+---
+
+## Android app
+
+The `android/` folder is a small native app. It is a full-screen window onto a host's Sovereign server, and it adds:
+
+- a home-screen icon,
+- the camera (full-size photos, kept private to the app),
+- downloads of generated files,
+- opening invite links shared from WhatsApp or other apps.
+
+- **Get it:** every Sovereign server offers it at **`<server address>/app/android`**. The invite page shows a *Get the Android app* button on Android phones. It is also attached to each GitHub release.
+- **Install:** Android asks you to allow installs from your browser once, because the app is not from the Play Store.
+- **Connect:** paste the invite link, or long-press the link in WhatsApp → **Share** → **Sovereign AI**. The app remembers the server.
+- **Build it yourself:** `cd android && ./gradlew assembleRelease` (JDK 17+ and the Android SDK). The APK is in `app/build/outputs/apk/release/`. Copy it to `downloads/Sovereign-AI.apk` to serve it. To sign with your own key, set `SOVEREIGN_KEYSTORE`, `SOVEREIGN_KEYSTORE_PASSWORD`, `SOVEREIGN_KEY_ALIAS` and `SOVEREIGN_KEY_PASSWORD`. Otherwise the debug key is used.
+
+iPhones use the web app instead: open the invite link in Safari, then **Share → Add to Home Screen**.
 
 ---
 
 ## Use it from your phone
 
 1. Make sure the phone and the computer are on the **same Wi-Fi**.
-2. Start the server with `python -m backend.serve` (it listens on the network and prints the phone address).
+2. Start Sovereign (`Start Sovereign.bat` or `./start.sh`). It listens on the network and prints the phone address.
 3. On the computer, open **Phone & devices → Show pairing QR code**.
 4. Scan the code with the phone's camera. The phone is now signed in as you. No password typing.
 5. In the chat, tap **📷 Camera**, take a photo and ask about it. The computer's GPU does the work; the phone shows each step and then the answer.
@@ -113,6 +155,8 @@ Your laptop becomes a small AI server for friends, classmates or a project group
 ### 1. Give the server a public HTTPS address (free)
 
 Friends are not on your Tailscale network, so use **Tailscale Funnel**. It publishes one port at a fixed `https://<your-pc>.<tailnet>.ts.net` address, with a real certificate. You don't need to open router ports or know your IP.
+
+**Easiest:** run `python sovereign.py --internet` (or answer *yes* on first run). It installs Tailscale if needed, signs you in, turns Funnel on and uses that address everywhere. By hand:
 
 ```bash
 # once: install Tailscale, sign in, and enable Funnel for your tailnet when it asks
@@ -243,10 +287,17 @@ backend/
   agent.py          LangGraph agent: RAG → route → generate → sandbox → self-correct → save
   rag_engine.py     ChromaDB document search, scoped to the owner
   tools/            Docker sandbox, Word/PowerPoint/CSV generation
-  serve.py          one-command launcher for LAN use
+  sharing.py        roles, invite codes, guest limits, privacy modes
+  gpu_guard.py      pauses new jobs while the GPU is hot
+  serve.py          plain server start (sovereign.py is the friendly launcher)
   setup_models.py   pulls the models for this machine's tier
+sovereign.py        one-command install + background run + tray icon
+Start Sovereign.bat / start.sh   double-click / terminal entry points
 frontend-react/     React app (mobile layout, PWA manifest, service worker)
+android/            Android app (native WebView shell, camera, downloads, invite links)
+downloads/          the built Android app, served at /app/android
 tests/              unit and API tests that need no GPU or models
+.github/workflows/  tests on every push; release zip + APK on a version tag
 ```
 
 ---

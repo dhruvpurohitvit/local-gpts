@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sovereign AI</title>
+<style>
+  :root { color-scheme: dark; --ink: #e6eee8; --muted: #91a69a; --line: #253a31; --panel: #10211c; --accent: #b8e476; --accent-ink: #10231f; --orange: #f5a66d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font: 16px/1.5 system-ui, sans-serif; color: var(--ink);
+         background: radial-gradient(circle at 50% 0%, #28443a 0, transparent 45%), #091411; }
+  main { max-width: 460px; margin: 0 auto; padding: 32px 22px; }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 40px; }
+  .mark { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
+          background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 22px; }
+  h1 { font-size: 28px; line-height: 1.15; margin: 0 0 10px; }
+  p { color: var(--muted); margin: 0 0 22px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 18px 0 6px; }
+  input { width: 100%; padding: 14px; border-radius: 9px; border: 1px solid var(--line); background: #0b1814;
+          color: var(--ink); font-size: 16px; }
+  input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { width: 100%; margin-top: 22px; padding: 15px; border: 0; border-radius: 9px; font-size: 16px;
+           font-weight: 700; background: var(--accent); color: var(--accent-ink); }
+  .error { border: 1px solid #854b3c; color: #ffb19d; background: #301c19; padding: 12px 14px; border-radius: 8px;
+           font-size: 14px; margin-bottom: 18px; }
+  .error:empty { display: none; }
+  h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 36px 0 8px; }
+  .server { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 12px 0; }
+  .server a { flex: 1; color: var(--ink); text-decoration: none; word-break: break-all; }
+  .server button { width: auto; margin: 0; padding: 8px 12px; background: transparent; color: var(--orange); font-weight: 500; }
+  .hint { font-size: 13px; margin-top: 26px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><div class="mark">S</div><strong>Sovereign AI</strong></div>
+  <h1>Connect to a Sovereign server</h1>
+  <p>Paste the invite link your friend sent you. The AI runs on their laptop; your phone just talks to it.</p>
+  <div class="error" id="error"></div>
+  <form id="form">
+    <label for="address">Invite link or server address</label>
+    <input id="address" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"
+           placeholder="https://name.tail1234.ts.net/#join=ABCD-..." required>
+    <label for="code">Invite code (if you got it separately)</label>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM">
+    <button type="submit">Connect</button>
+  </form>
+  <div id="saved"></div>
+  <p class="hint">Tip: in WhatsApp, long-press the invite link, tap Share, and choose Sovereign AI.</p>
+</main>
+<script>
+  const params = new URLSearchParams(location.hash.slice(1));
+  document.getElementById("error").textContent = params.get("error") || "";
+
+  // Turn what people type into a full address:
+  //   name.tail1234.ts.net   -> https://name.tail1234.ts.net
+  //   192.168.1.5            -> http://192.168.1.5:8000   (same Wi-Fi)
+  //   192.168.1.5:8000       -> http://192.168.1.5:8000
+  function normalise(text) {
+    let value = text.trim();
+    if (!/^https?:\/\//i.test(value)) {
+      const hostPart = value.split(/[/#?]/)[0];
+      const local = /^(\d{1,3}(\.\d{1,3}){3}|localhost)(:\d+)?$/i.test(hostPart) || /^[^.]+(:\d+)?$/.test(hostPart);
+      value = (local ? "http://" : "https://") + value;
+      if (local && !/:\d+$/.test(hostPart)) value = value.replace(hostPart, hostPart + ":8000");
+    }
+    return new URL(value);
+  }
+
+  function go(action, url) {
+    location.href = "sovereign-app://" + action + "?url=" + encodeURIComponent(url);
+  }
+
+  document.getElementById("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    let url;
+    try {
+      url = normalise(document.getElementById("address").value);
+    } catch {
+      document.getElementById("error").textContent = "That doesn't look like a link or address.";
+      return;
+    }
+    const code = document.getElementById("code").value.trim();
+    if (code) url.hash = "join=" + code;
+    go("connect", url.toString());
+  });
+
+  let servers = [];
+  try { servers = JSON.parse(params.get("servers") || "[]"); } catch { servers = []; }
+  if (servers.length) {
+    const box = document.getElementById("saved");
+    const heading = document.createElement("h2");
+    heading.textContent = "Your servers";
+    box.appendChild(heading);
+    for (const server of servers) {
+      const row = document.createElement("div");
+      row.className = "server";
+      const link = document.createElement("a");
+      link.href = "#";
+      link.textContent = server.replace(/^https?:\/\//, "");
+      link.addEventListener("click", (event) => { event.preventDefault(); go("connect", server); });
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.textContent = "Forget";
+      forget.addEventListener("click", () => go("forget", server));
+      row.append(link, forget);
+      box.appendChild(row);
+    }
+  }
+</script>
+</body>
+</html>

@@ -1226,7 +1226,10 @@ export default function App() {
         numCtx: saved.default_num_ctx,
         systemPrompt: saved.default_system_prompt,
       });
-      setPage(saved.default_landing_page || "chat");
+      // The tray icon opens a specific page with ?page=host.
+      const requested = new URLSearchParams(window.location.search).get("page");
+      if (requested) window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+      setPage(requested || saved.default_landing_page || "chat");
       document.documentElement.dataset.theme = saved.theme || "dark";
     }).catch(() => {});
   }, [user]);

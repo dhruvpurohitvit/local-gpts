@@ -50,3 +50,6 @@ logs/
 frontend-react/node_modules/
 frontend-react/dist/
 frontend-react/.vite/
+
+# Launcher state: config and the tray icon's secret control token
+.sovereign/

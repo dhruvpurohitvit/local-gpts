@@ -214,6 +214,9 @@ export const api = {
   consent: () => request("/me/consent", { method: "POST" }),
   deleteMe: () => request("/me", { method: "DELETE" }),
 
+  appInfo: () => request("/app/info", { _skipAuthEvent: true }),
+  androidAppUrl: `${API_BASE_URL}/app/android`,
+
   // Host dashboard (owner only)
   adminOverview: () => request("/admin/overview"),
   adminSettings: (values) => request("/admin/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }),

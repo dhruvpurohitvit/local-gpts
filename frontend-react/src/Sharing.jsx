@@ -28,6 +28,7 @@ export function JoinPage({ initialCode = "", onJoined, onBack }) {
   const [accepted, setAccepted] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const androidApp = useAndroidApp();
 
   async function check(event, value = code) {
     event?.preventDefault();
@@ -87,6 +88,12 @@ export function JoinPage({ initialCode = "", onJoined, onBack }) {
         ) : (
           <>
             <h1>Join {invite.host_name}'s server.</h1>
+            {isAndroid() && androidApp && (
+              <div className="app-banner">
+                <a className="secondary" href={api.androidAppUrl}>Get the Android app</a>
+                <a className="text-button" href={openInAppLink(`${window.location.origin}/#join=${code.trim()}`)}>Open in the app</a>
+              </div>
+            )}
             <ul className="invite-facts">
               <li>{invite.daily_limit} messages a day</li>
               <li>{invite.allow_files ? "Photos and files allowed" : "Text only (no uploads)"}</li>
@@ -178,6 +185,23 @@ export function AccessBar({ access }) {
 // HostPage: the owner's dashboard.
 // ---------------------------------------------------------------------------
 
+// Android: the APK is served by the host, and an installed app can open an
+// invite link directly (sovereign://open?url=...).
+const ANDROID_PACKAGE = "io.github.dhruvpurohitvit.sovereign";
+const isAndroid = () => /android/i.test(navigator.userAgent) && !/SovereignApp/.test(navigator.userAgent);
+
+function useAndroidApp() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((info) => setAvailable(Boolean(info.android_app))).catch(() => {});
+  }, []);
+  return available;
+}
+
+function openInAppLink(url) {
+  return `intent://open?url=${encodeURIComponent(url)}#Intent;scheme=sovereign;package=${ANDROID_PACKAGE};end`;
+}
+
 const EXPIRY_CHOICES = [[1, "1 hour"], [24, "1 day"], [72, "3 days"], [168, "1 week"], [720, "30 days"]];
 
 function ago(iso) {
@@ -197,6 +221,7 @@ export function HostPage() {
     label: "", expires_in_hours: 72, max_uses: 5, daily_limit: 40, allow_files: true, allow_code: false,
   });
   const [viewing, setViewing] = useState(null); // { username, sessions, history }
+  const androidApp = useAndroidApp();
 
   const load = () => api.adminOverview().then(setData).catch((e) => setError(e.message));
 
@@ -315,6 +340,12 @@ export function HostPage() {
               <code className="pair-url">{newInvite.url}</code>
               <p className="pair-code">Invite code: <strong>{newInvite.code}</strong></p>
               <p className="muted">Shown once. Works {newInvite.max_uses} time{newInvite.max_uses > 1 ? "s" : ""} until {new Date(newInvite.expires_at).toLocaleString()}.</p>
+              {androidApp && (
+                <p className="muted">
+                  Android app for your friends: <code>{newInvite.url.split("/#")[0]}/app/android</code>. In the app they paste
+                  the invite link (or share it to the app from WhatsApp).
+                </p>
+              )}
               {isLocalhost && <p className="notice error">This link only works on this computer. Set SOVEREIGN_PUBLIC_URL to your Tailscale address (see README).</p>}
               <div className="row-actions">
                 <button className="secondary" onClick={() => navigator.clipboard?.writeText(newInvite.url)}>Copy link</button>

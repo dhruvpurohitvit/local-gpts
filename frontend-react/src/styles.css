@@ -131,3 +131,4 @@ footer { max-width: 1440px; margin: 18px auto 0; color: #60786b; font-size: 11px
   .invite-form { grid-template-columns: 1fr 1fr; }
 }
 .artifact > .row-actions { display: flex; flex: 0 1 auto; justify-content: flex-end; }
+.app-banner { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 4px 0 16px; }

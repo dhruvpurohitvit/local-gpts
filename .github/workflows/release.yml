@@ -1,0 +1,63 @@
+name: Release
+
+# Push a tag such as v1.0.0 (or run this by hand) to publish:
+#   Sovereign-AI.zip  - everything, with the web app already built (no Node.js needed)
+#   Sovereign-AI.apk  - the Android app for friends
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend-react/package-lock.json
+      - name: Build the web app
+        working-directory: frontend-react
+        run: npm ci && npm run build
+      - name: Stamp the build so the launcher does not rebuild it
+        run: python3 -c "import sovereign as s; (s.WEB / 'dist' / '.build-stamp').write_text(s.web_sources_hash())"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build the Android app
+        working-directory: android
+        env:
+          # Optional: add these repository secrets to sign with your own key.
+          SOVEREIGN_KEYSTORE_BASE64: ${{ secrets.SOVEREIGN_KEYSTORE_BASE64 }}
+          SOVEREIGN_KEYSTORE_PASSWORD: ${{ secrets.SOVEREIGN_KEYSTORE_PASSWORD }}
+          SOVEREIGN_KEY_ALIAS: ${{ secrets.SOVEREIGN_KEY_ALIAS }}
+          SOVEREIGN_KEY_PASSWORD: ${{ secrets.SOVEREIGN_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SOVEREIGN_KEYSTORE_BASE64" ]; then
+            echo "$SOVEREIGN_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export SOVEREIGN_KEYSTORE="$RUNNER_TEMP/release.jks"
+          fi
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../downloads/Sovereign-AI.apk
+
+      - name: Package
+        run: |
+          cp downloads/Sovereign-AI.apk Sovereign-AI.apk
+          zip -qr Sovereign-AI.zip . -x '.git/*' '.github/*' 'frontend-react/node_modules/*' \
+            'android/.gradle/*' 'android/build/*' 'android/app/build/*' 'Sovereign-AI.apk'
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Sovereign-AI.zip
+            Sovereign-AI.apk
+          generate_release_notes: true

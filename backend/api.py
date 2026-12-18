@@ -8,6 +8,7 @@ app. Every model request goes through the GPU job queue (backend/jobs.py).
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 from contextlib import asynccontextmanager
@@ -91,6 +92,14 @@ if os.getenv("SOVEREIGN_EXPOSE_DOCS", "false").lower() == "true":
     PUBLIC_API_PATHS |= {"/docs", "/openapi.json", "/redoc"}
 
 COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true"
+
+# Set by sovereign.py so its tray icon can show status and pause guests. The
+# token, not the client address, is the check: with Tailscale Funnel every
+# outside request also arrives from 127.0.0.1.
+CONTROL_TOKEN = os.getenv("SOVEREIGN_CONTROL_TOKEN", "")
+
+# The Android app, so friends can download it straight from the host.
+ANDROID_APK = Path(PROJECT_ROOT) / "downloads" / "Sovereign-AI.apk"
 
 
 # ----------------------------------------------------------------------------
@@ -858,6 +867,58 @@ def admin_member_history(username: str, session_id: str):
         raise HTTPException(status_code=404, detail="Session not found")
     history = db.get_session_history(session_id)
     return {"session_id": session_id, "message_count": len(history), "history": history}
+
+
+# ----------------------------------------------------------------------------
+# Local control for the tray icon (sovereign.py), and the Android app download
+# ----------------------------------------------------------------------------
+
+class SharingSwitch(BaseModel):
+    paused: bool
+
+
+def _require_control_token(request: Request) -> None:
+    supplied = request.headers.get("x-sovereign-control", "")
+    if not CONTROL_TOKEN or not secrets.compare_digest(supplied.encode(), CONTROL_TOKEN.encode()):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+@app.get("/local/status", include_in_schema=False)
+def local_status(request: Request):
+    _require_control_token(request)
+    queue_state = jobs.overview()
+    settings = sharing.settings()
+    return {
+        "running": len(queue_state["running"]),
+        "waiting": len(queue_state["waiting"]),
+        "hold_reason": queue_state["hold_reason"],
+        "sharing_paused": settings["sharing_paused"],
+        "privacy_mode": settings["privacy_mode"],
+        "gpu": gpu_guard.status(),
+    }
+
+
+@app.post("/local/sharing", include_in_schema=False)
+def local_sharing(body: SharingSwitch, request: Request):
+    _require_control_token(request)
+    settings = sharing.update_settings(sharing_paused=body.paused)
+    jobs.notify()
+    return settings
+
+
+@app.get("/app/android", include_in_schema=False)
+def android_app():
+    if not ANDROID_APK.is_file():
+        raise HTTPException(status_code=404, detail="The Android app is not included in this copy")
+    return FileResponse(
+        ANDROID_APK, filename="Sovereign-AI.apk", media_type="application/vnd.android.package-archive"
+    )
+
+
+@app.get("/app/info")
+def app_info():
+    """Lets the web app offer the Android download only when it exists."""
+    return {"android_app": ANDROID_APK.is_file()}
 
 
 # ----------------------------------------------------------------------------
