@@ -152,6 +152,7 @@ def ensure_python_env() -> None:
         return
     if not VENV_PY.exists():
         say(f"{APP_NAME}: first-time setup. This takes a while once; later starts take seconds.")
+        check_install_folder()
         step(1, "Creating a private Python environment (.venv)")
         import venv
 
@@ -162,6 +163,37 @@ def ensure_python_env() -> None:
     # Re-run this same command with the environment's Python.
     sys.exit(subprocess.call([str(VENV_PY), str(Path(__file__).resolve()), *sys.argv[1:]],
                              env=dict(os.environ, SOVEREIGN_REEXEC="1")))
+
+
+def windows_long_paths_enabled() -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def check_install_folder() -> None:
+    """Catch the two folder problems that break installs on Windows, before they happen."""
+    if not IS_WIN:
+        return
+    problems = []
+    if "onedrive" in str(ROOT).lower():
+        problems.append("This folder is inside OneDrive, which tries to sync thousands of package files.")
+    # Some packages (PyTorch) contain very long file names; Windows refuses paths over 260
+    # characters unless long paths are turned on.
+    if len(str(ROOT)) > 45 and not windows_long_paths_enabled():
+        problems.append(f"The folder path is long ({len(str(ROOT))} characters) and Windows long paths are off,")
+        problems.append("so installing PyTorch may fail with 'No such file or directory'.")
+    if problems:
+        say("")
+        for line in problems:
+            say(f"  ! {line}")
+        say("    Easiest fix: move this folder to C:\\Sovereign and start it from there.")
+        if not ask_yes("Continue here anyway?", False):
+            sys.exit(1)
 
 
 def ensure_packages() -> None:
@@ -197,6 +229,20 @@ def install_with_package_manager(windows_id: str, mac_formula: str, linux_hint: 
     return False
 
 
+def find_npm() -> str | None:
+    """npm on PATH, or where the Node.js installer puts it (a fresh install is not on PATH yet)."""
+    found = shutil.which("npm")
+    if found:
+        return found
+    if IS_WIN:
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+            candidate = Path(base or "") / "nodejs" / "npm.cmd"
+            if base and candidate.exists():
+                os.environ["PATH"] = f"{candidate.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+                return str(candidate)
+    return None
+
+
 def web_sources_hash() -> str:
     """Fingerprint of the web app's source; a release zip ships dist/ with this stamp."""
     sources = [WEB / "src", WEB / "public", WEB / "index.html", WEB / "package.json", WEB / "vite.config.js"]
@@ -211,15 +257,16 @@ def ensure_web_app() -> None:
     if stamp.exists() and stamp.read_text() == wanted and (dist / "index.html").exists():
         say("  ✓ up to date")
         return
-    npm = shutil.which("npm")
+    npm = find_npm()
     if not npm:
         if (dist / "index.html").exists():
             say("  ! Node.js is not installed, so using the web app that is already built.")
             return
         say("  Node.js is needed once, to build the web app.")
-        if install_with_package_manager("OpenJS.NodeJS.LTS", "node", "", "Node.js"):
-            fail("Node.js was installed. Close this window and start Sovereign again.")
-        fail("Install Node.js LTS from https://nodejs.org, then start Sovereign again.")
+        install_with_package_manager("OpenJS.NodeJS.LTS", "node", "", "Node.js")
+        npm = find_npm()
+        if not npm:
+            fail("Install Node.js LTS from https://nodejs.org, then start Sovereign again.")
     say("  Building (about a minute)...")
     if not (WEB / "node_modules").exists() and run([npm, "ci" if (WEB / "package-lock.json").exists() else "install", "--no-audit", "--no-fund"], cwd=WEB) != 0:
         fail("npm install failed. Check your internet connection and run this again.")
@@ -430,6 +477,12 @@ def control(port: int, path: str, body: dict | None = None) -> dict | None:
         return None
 
 
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 def lan_ip() -> str | None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -569,6 +622,11 @@ def supervise(port: int) -> None:
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, shutdown)
 
+    awake = KeepAwake()
+    if config.get("keep_awake", True):
+        awake.start()
+    state["awake"] = awake
+
     start_server()
     threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=poll_status, daemon=True).start()
@@ -582,6 +640,7 @@ def supervise(port: int) -> None:
             stopping.wait(1)
 
     stopping.set()
+    awake.stop()
     server = state["server"]
     if server and server.poll() is None:
         server.terminate()
@@ -620,6 +679,14 @@ def make_tray(port: int, state: dict, shutdown):
         state["status"] = control(port, "status") or state["status"]
         icon.update_menu()
 
+    def toggle_awake(icon, _item):
+        awake = state["awake"]
+        awake.stop() if awake.active else awake.start()
+        config = load_config()
+        config["keep_awake"] = awake.active
+        save_config(config)
+        icon.update_menu()
+
     def toggle_autostart(icon, _item):
         set_autostart(not autostart_enabled())
         icon.update_menu()
@@ -629,6 +696,7 @@ def make_tray(port: int, state: dict, shutdown):
         pystray.MenuItem("Invite friends / host dashboard", lambda: open_window(f"http://localhost:{port}/?page=host")),
         pystray.MenuItem("Pause guests", toggle_pause, checked=paused),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Keep laptop awake", toggle_awake, checked=lambda _item: state["awake"].active),
         pystray.MenuItem("Start when I sign in", toggle_autostart, checked=lambda _item: autostart_enabled()),
         pystray.MenuItem("Open logs folder", lambda: open_path(LOGS)),
         pystray.MenuItem(f"Quit {APP_NAME}", lambda: shutdown()),
@@ -645,6 +713,51 @@ def open_path(path: Path) -> None:
         os.startfile(path)  # noqa: S606 - opens Explorer on our own logs folder
     else:
         subprocess.Popen(["open" if IS_MAC else "xdg-open", str(path)])
+
+
+# --------------------------------------------------------------- keep awake
+
+class KeepAwake:
+    """Stops the laptop going to sleep while Sovereign runs, so friends are not cut off.
+    The screen can still turn off. Closing the lid follows the power settings."""
+
+    def __init__(self):
+        self._stop: threading.Event | None = None
+        self._process: subprocess.Popen | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._stop is not None or self._process is not None
+
+    def start(self) -> None:
+        if self.active:
+            return
+        if IS_WIN:
+            # The request lasts while the thread that made it is alive.
+            self._stop = threading.Event()
+
+            def hold(stop=self._stop):
+                import ctypes
+
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # continuous + system
+                stop.wait()
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+
+            threading.Thread(target=hold, daemon=True).start()
+        elif IS_MAC and shutil.which("caffeinate"):
+            self._process = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+        elif shutil.which("systemd-inhibit"):
+            self._process = subprocess.Popen(
+                ["systemd-inhibit", "--what=idle:sleep", "--who=Sovereign AI", "--why=Serving AI requests",
+                 "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+            self._stop = None
+        if self._process is not None:
+            self._process.terminate()
+            self._process = None
 
 
 # ---------------------------------------------------------------- autostart
@@ -779,6 +892,14 @@ def main() -> None:
     config = load_config()
     port = args.port or config.get("port") or int(os.getenv("SOVEREIGN_PORT", "8000"))
     config["port"] = args.port = port
+
+    if args.command in ("start", "open") and not health(port) and port_in_use(port):
+        free = next((p for p in range(port + 1, port + 30) if not port_in_use(p)), None)
+        if free is None:
+            fail(f"Port {port} is used by another program. Start with:  python sovereign.py --port 8090")
+        say(f"Port {port} is used by another program, so Sovereign will use port {free}.")
+        config["port"] = args.port = port = free
+        save_config(config)
 
     if args.command == "stop":
         return stop()

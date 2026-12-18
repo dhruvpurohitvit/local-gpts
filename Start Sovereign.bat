@@ -22,10 +22,20 @@ if errorlevel 1 goto :manual
 choice /C YN /M "Install Python 3.12 now"
 if errorlevel 2 goto :manual
 winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+rem A fresh install is not on this window's PATH yet, so look where the installer puts it.
+for %%P in ("%LOCALAPPDATA%\Programs\Python\Python312\python.exe" "%ProgramFiles%\Python312\python.exe") do (
+  if not defined PY if exist %%P set "PY=%%~P"
+)
+if defined PY goto :run_installed
 echo.
 echo Python is installed. Double-click "Start Sovereign" again.
 pause
 exit /b 0
+
+:run_installed
+"%PY%" sovereign.py %*
+if errorlevel 1 pause
+exit /b
 
 :manual
 echo Get Python 3.12 from https://www.python.org/downloads/ and tick "Add python.exe to PATH".

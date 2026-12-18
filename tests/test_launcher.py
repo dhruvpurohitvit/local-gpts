@@ -61,3 +61,19 @@ def test_autostart_on_and_off(tmp_path, monkeypatch):
     assert sovereign.autostart_enabled() and "sovereign.py" in target.read_text() and " run" in target.read_text()
     sovereign.set_autostart(False)
     assert not sovereign.autostart_enabled()
+
+
+def test_port_in_use_detection():
+    import socket
+
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        busy = server.getsockname()[1]
+        assert sovereign.port_in_use(busy)
+    assert not sovereign.port_in_use(busy)
+
+
+def test_install_folder_check_is_quiet_outside_windows(monkeypatch):
+    monkeypatch.setattr(sovereign, "IS_WIN", False)
+    sovereign.check_install_folder()  # must not prompt or exit
