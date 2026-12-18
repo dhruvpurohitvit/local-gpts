@@ -1,6 +1,8 @@
 import os
 import re
 
+from backend.model_config import model_for
+
 class TaskRouter:
     IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
     CODE_EXTENSIONS = {".py", ".js", ".java", ".cpp", ".c", ".html", ".css", ".sql", ".sh", ".json"}
@@ -30,21 +32,25 @@ class TaskRouter:
     ]
 
     def route(self, prompt: str, file_path: str = None) -> str:
+        """Return the model tag for this request (see backend/model_config.py)."""
+        return model_for(self.route_role(prompt, file_path))
+
+    def route_role(self, prompt: str, file_path: str = None) -> str:
         prompt_lower = prompt.lower() if prompt else ""
 
         if file_path:
             ext = os.path.splitext(file_path)[1].lower()
             if ext in self.IMAGE_EXTENSIONS or ext in self.PDF_EXTENSIONS:
-                return "qwen2.5vl:7b"
+                return "vision"
             if ext in self.CODE_EXTENSIONS:
-                return "qwen2.5-coder:3b"
-            return "qwen2.5:3b"
+                return "coder"
+            return "general"
 
         if any(kw in prompt_lower for kw in self.VISION_KEYWORDS):
-            return "qwen2.5vl:7b"
+            return "vision"
 
         for pattern in self.CODING_PATTERNS:
             if re.search(pattern, prompt_lower, re.IGNORECASE):
-                return "qwen2.5-coder:3b"
+                return "coder"
 
-        return "qwen2.5:3b"
+        return "general"

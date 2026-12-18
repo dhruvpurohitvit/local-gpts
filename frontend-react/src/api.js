@@ -89,7 +89,73 @@ export const api = {
   downloadUrl: (sessionId, filename) =>
     `${API_BASE_URL}/download/${encodeURIComponent(sessionId)}/${encodeURIComponent(filename)}`,
 
-  // Chat
+  // First-run setup and phone pairing
+  authStatus: () => request("/auth/status", { _skipAuthEvent: true }),
+  pairStart: () => request("/pair/start", { method: "POST" }),
+  pairRedeem: (code) =>
+    request("/auth/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+      _skipAuthEvent: true,
+    }),
+  devices: () => request("/auth/devices"),
+  revokeDevice: (id) => request(`/auth/devices/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  modelRoles: () => request("/models/roles"),
+
+  // GPU job queue. submitJob returns at once; followJob streams each step
+  // (server-sent events) and resumes from the last step after a reconnect.
+  submitJob: ({ prompt, sessionId, modelId, temperature, numCtx, systemPrompt, file }) =>
+    request("/jobs", {
+      method: "POST",
+      body: formData({
+        prompt,
+        session_id: sessionId,
+        model_id: modelId,
+        temperature,
+        num_ctx: numCtx,
+        system_prompt: systemPrompt,
+        file,
+      }),
+    }),
+  job: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}`),
+  jobs: () => request("/jobs"),
+  cancelJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+  followJob: (jobId, onEvent) => {
+    let lastIndex = -1;
+    let source = null;
+    let closed = false;
+    let retryTimer = null;
+    const open = () => {
+      if (closed) return;
+      source = new EventSource(
+        `${API_BASE_URL}/jobs/${encodeURIComponent(jobId)}/events?after=${lastIndex + 1}`,
+        { withCredentials: true }
+      );
+      source.onmessage = (message) => {
+        const event = JSON.parse(message.data);
+        if (event.type === "heartbeat") return;
+        lastIndex = Math.max(lastIndex, event.index);
+        onEvent(event);
+        if (["done", "error", "cancelled"].includes(event.type)) stop();
+      };
+      // Phones drop connections when the screen locks or signal changes:
+      // reconnect and continue from the last step we saw.
+      source.onerror = () => {
+        source.close();
+        if (!closed) retryTimer = setTimeout(open, 2000);
+      };
+    };
+    const stop = () => {
+      closed = true;
+      clearTimeout(retryTimer);
+      source?.close();
+    };
+    open();
+    return stop;
+  },
+
+  // Chat (synchronous; kept for simple clients and scripts)
   chat: ({ prompt, sessionId, modelId, temperature, numCtx, systemPrompt, file, signal }) =>
     request("/chat", {
       method: "POST",

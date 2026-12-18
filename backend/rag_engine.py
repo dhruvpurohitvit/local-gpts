@@ -174,14 +174,22 @@ class LocalRAGEngine:
 
     def ingest_document(
         self,
-        file_path: str
+        file_path: str,
+        owner: str,
+        session_id: str | None = None
     ) -> int:
         """
         Read, chunk, embed, and store a document locally.
 
+        Every chunk is tagged with its owner (username). Queries filter on
+        the owner, so one user's documents never reach another user's prompt.
+
         Returns:
             Number of chunks stored.
         """
+
+        if not owner:
+            raise ValueError("owner is required: documents must belong to a user")
 
         absolute_path = os.path.abspath(
             file_path
@@ -238,7 +246,9 @@ class LocalRAGEngine:
             metadatas.append({
                 "file_name": file_name,
                 "file_path": absolute_path,
-                "chunk_index": index
+                "chunk_index": index,
+                "owner": owner,
+                "session_id": session_id or "",
             })
 
         # Remove old entries for the same document
@@ -268,6 +278,7 @@ class LocalRAGEngine:
     def query_rag(
         self,
         query_text: str,
+        owner: str,
         top_k: int = 3
     ) -> str:
         """
@@ -276,7 +287,8 @@ class LocalRAGEngine:
         Returns formatted context for the LLM.
         """
 
-        if not query_text.strip():
+        if not query_text.strip() or not owner:
+            # No owner means no scope: fail closed rather than search everything.
             return ""
 
         collection_count = self.collection.count()
@@ -296,7 +308,8 @@ class LocalRAGEngine:
             n_results=min(
                 top_k,
                 collection_count
-            )
+            ),
+            where={"owner": owner},
         )
 
         documents = results.get(
@@ -368,19 +381,24 @@ def get_rag_engine():
 # --------------------------------------------------
 
 def ingest_document(
-    file_path: str
+    file_path: str,
+    owner: str,
+    session_id: str | None = None
 ) -> int:
     """
-    Ingest a document into the local ChromaDB.
+    Ingest a document into the local ChromaDB, scoped to its owner.
     """
 
     return get_rag_engine().ingest_document(
-        file_path
+        file_path,
+        owner,
+        session_id
     )
 
 
 def query_rag(
     query_text: str,
+    owner: str,
     top_k: int = 3
 ) -> str:
     """
@@ -394,5 +412,6 @@ def query_rag(
 
     return engine.query_rag(
         query_text,
+        owner,
         top_k
     )

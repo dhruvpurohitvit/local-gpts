@@ -42,6 +42,8 @@ fastapi
 uvicorn
 python-multipart
 pydantic
+bcrypt
+segno          # QR codes for pairing a phone
 
 
 # ==========================================================
@@ -68,10 +70,8 @@ python-dotenv
 Pillow
 
 # ==========================================================
-# TESTING / LEGACY STREAMLIT UI / GPU STATUS
+# TESTING / GPU DETECTION
 # ==========================================================
 
 pytest
-streamlit
-streamlit-authenticator
 pynvml

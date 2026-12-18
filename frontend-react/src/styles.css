@@ -59,3 +59,42 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .settings-form { display: grid; gap: 18px; }.settings-section { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(240px, 1.2fr); gap: 16px 38px; padding: 22px 0; border-top: 1px solid var(--line); }.settings-section h2 { font: 600 17px 'Space Grotesk'; margin-bottom: 7px; }.settings-section > label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }.settings-section > label + label { grid-column: 2; }.settings-section output { color: var(--ink); justify-self: end; margin-bottom: -22px; }.settings-form > .primary { justify-self: start; }.password-section { margin-top: 28px; }.password-section .secondary { justify-self: start; }
 footer { max-width: 1440px; margin: 18px auto 0; color: #60786b; font-size: 11px; text-align: right; }
 @media (max-width: 800px) { .app-shell { padding: 0 12px 18px; }.topbar { height: auto; padding: 15px 0; flex-wrap: wrap; gap: 14px; }.brand { min-width: 0; flex: 1; }.nav-links { order: 3; flex-basis: 100%; overflow-x: auto; }.nav-links button { white-space: nowrap; padding: 8px 10px; }.workspace-grid { display: block; margin-top: 12px; }.sidebar { position: static; margin-bottom: 12px; }.chat, .page { min-height: auto; padding: 22px 16px; }.page-header { display: block; }.status-dot { display: inline-block; margin-top: 16px; }.search-line { display: grid; }.compose-line textarea { min-height: 58px; }.project-row { grid-template-columns: 1fr; }.project-row p { grid-column: auto; }.settings-section { grid-template-columns: 1fr; }.settings-section > label + label { grid-column: auto; } footer { text-align: left; } }
+
+/* ---- Job progress, pairing, phone layout ---------------------------------- */
+.job-stages { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+.job-stages li { color: var(--muted); padding-left: 18px; position: relative; }
+.job-stages li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); }
+.job-stages li.loader::before { content: "•"; animation: pulse 1s infinite alternate; }
+.job-stages li.warning { color: var(--orange); }
+.job-stages li.warning::before { content: "!"; color: var(--orange); }
+@keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
+.attachment-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.welcome-hint { max-width: 460px; margin-top: 18px; font-size: .9rem; }
+.mobile-only { display: none; }
+.pair-card { border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin: 18px 0; background: var(--panel-light); }
+.pair-card .steps { margin: 0 0 16px; padding-left: 20px; line-height: 1.7; }
+.pair-qr { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+.qr { background: #fff; padding: 10px; border-radius: 12px; line-height: 0; }
+.qr svg { width: 220px; height: 220px; }
+.pair-url { display: block; word-break: break-all; padding: 8px 10px; border-radius: 8px; background: var(--panel); margin: 6px 0; }
+.pair-code strong { font-size: 1.4rem; letter-spacing: .12em; color: var(--accent); }
+
+@media (max-width: 800px) {
+  .mobile-only { display: block; margin-top: 10px; }
+  .control-group.collapsible { display: none; }
+  .sidebar { padding: 14px; }
+  .sidebar .brand { display: none; }
+  .page-header h1 { font-size: 1.5rem; }
+  .chat .page-header { display: none; }
+  .session-label { display: none; }
+  .page-header .muted, .chat .page-header .eyebrow { display: none; }
+  .chat { padding-bottom: 0; }
+  /* Keep the message box on screen above the phone keyboard and home bar. */
+  .composer { position: sticky; bottom: 0; z-index: 5; background: var(--panel); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); }
+  .compose-line textarea { font-size: 16px; } /* 16px stops iOS zooming into the field */
+  .attach-button, .text-button, .secondary, .primary, .nav-links button { min-height: 44px; }
+  .attach-button { display: inline-flex; align-items: center; }
+  .message { max-width: 100%; }
+  .message pre { overflow-x: auto; max-width: 100%; }
+  .qr svg { width: 180px; height: 180px; }
+}

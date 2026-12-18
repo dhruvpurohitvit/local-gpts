@@ -41,7 +41,10 @@ function WelcomePage({ onContinue, onSignup }) {
           <button className="primary welcome-action" onClick={onContinue}>
             Sign in to continue <span aria-hidden="true">→</span>
           </button>
-          <button className="text-button welcome-signup" onClick={onSignup}>Create a new account</button>
+          {onSignup && (
+            <button className="text-button welcome-signup" onClick={onSignup}>Create a new account</button>
+          )}
+          <p className="muted welcome-hint">On a phone? Open <strong>Phone &amp; devices</strong> on your computer and scan the QR code instead of typing a password.</p>
         </div>
         <div className="welcome-foot">
           <span>Built for confidential work</span>
@@ -56,10 +59,10 @@ function WelcomePage({ onContinue, onSignup }) {
 // LoginPage — credential form
 // ---------------------------------------------------------------------------
 
-function LoginPage({ onLogin, onBack }) {
+function LoginPage({ onLogin, onBack, notice }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(notice || "");
   const [busy, setBusy] = useState(false);
 
   async function submit(event) {
@@ -92,8 +95,8 @@ function LoginPage({ onLogin, onBack }) {
         <p className="eyebrow">SECURE WORKBENCH</p>
         <h1>Sign in to your local workspace.</h1>
         <p className="muted">
-          Your session is protected by an HTTP-only server cookie. Credentials never enter the
-          React application.
+          Your session is protected by an HTTP-only server cookie, and repeated wrong passwords
+          are locked out for a few minutes.
         </p>
         <ErrorNotice error={error} />
         <form className="login-form" onSubmit={submit}>
@@ -134,7 +137,7 @@ function LoginPage({ onLogin, onBack }) {
   );
 }
 
-function SignupPage({ onSignup, onBack }) {
+function SignupPage({ onSignup, onBack, firstRun }) {
   const [form, setForm] = useState({ username: "", name: "", email: "", password: "", confirmation: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -148,7 +151,7 @@ function SignupPage({ onSignup, onBack }) {
       onSignup(result.user);
     } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
   }
-  return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">S</span><div><strong>Sovereign AI</strong><small>Private local intelligence</small></div></div><p className="eyebrow">CREATE ACCOUNT</p><h1>Set up your local workspace.</h1><p className="muted">Your account and preferences stay in the local backend database.</p><ErrorNotice error={error} /><form className="login-form" onSubmit={submit}><label>Display name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoComplete="name" required /></label><label>Email<input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="email" required /></label><label>Username<input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} autoComplete="username" required /></label><label>Password<input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" minLength="8" required /></label><label>Confirm password<input type="password" value={form.confirmation} onChange={(e) => setForm({ ...form, confirmation: e.target.value })} autoComplete="new-password" required /></label><button className="primary" disabled={busy}>{busy ? "Creating account..." : "Create account"}</button></form><button className="text-button" style={{ marginTop: "1rem" }} onClick={onBack}>← Back</button></section></main>;
+  return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">S</span><div><strong>Sovereign AI</strong><small>Private local intelligence</small></div></div><p className="eyebrow">{firstRun ? "FIRST-TIME SETUP" : "CREATE ACCOUNT"}</p><h1>{firstRun ? "Create the owner account." : "Set up your local workspace."}</h1><p className="muted">{firstRun ? "There are no default passwords. This first account owns the workbench; after it exists, sign-up closes." : "Your account and preferences stay in the local backend database."}</p><ErrorNotice error={error} /><form className="login-form" onSubmit={submit}><label>Display name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoComplete="name" required /></label><label>Email<input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="email" required /></label><label>Username<input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} autoComplete="username" required /></label><label>Password<input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" minLength="8" required /></label><label>Confirm password<input type="password" value={form.confirmation} onChange={(e) => setForm({ ...form, confirmation: e.target.value })} autoComplete="new-password" required /></label><button className="primary" disabled={busy}>{busy ? "Creating account..." : "Create account"}</button></form>{!firstRun && <button className="text-button" style={{ marginTop: "1rem" }} onClick={onBack}>← Back</button>}</section></main>;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,7 +189,23 @@ function ChatView({ settings, setSettings }) {
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const abortRef = useRef(null);
+  const [activeJob, setActiveJob] = useState(null); // { id, status, position, stages: [] }
+  const [showControls, setShowControls] = useState(false);
+  const stopFollowRef = useRef(null);
+  const listEndRef = useRef(null);
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, activeJob]);
+
+  // If the page was closed or the phone locked while a job was running,
+  // pick it up again where it left off.
+  useEffect(() => {
+    const pending = localStorage.getItem("sovereign-active-job");
+    if (pending) followJob(pending);
+    return () => stopFollowRef.current?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function loadSession(id) {
     if (!id) return;
@@ -206,8 +225,13 @@ function ChatView({ settings, setSettings }) {
     }
   }
 
+  // Set when the server assigns a session to a message we just sent, so the
+  // reload below does not wipe the message that is already on screen.
+  const ownSessionRef = useRef(null);
+
   useEffect(() => {
     api.models().then(setModels).catch((e) => setError(e.message));
+    if (sessionId && ownSessionRef.current === sessionId) return;
     // Session hydration is an external API synchronization triggered by the session key.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (sessionId) loadSession(sessionId);
@@ -227,25 +251,16 @@ function ChatView({ settings, setSettings }) {
     }
   }
 
-  async function sendMessage(event) {
-    event.preventDefault();
-    if (!prompt.trim() || busy) return;
-    const userPrompt = prompt.trim();
-    const userMessage = { role: "user", content: userPrompt };
-    setMessages((current) => [...current, userMessage]);
-    setPrompt("");
-    setBusy(true);
-    setError("");
-    abortRef.current = new AbortController();
-    try {
-      const result = await api.chat({
-        ...settings,
-        prompt: userPrompt,
-        sessionId,
-        file,
-        signal: abortRef.current.signal,
-      });
-      const returnedSession = result.session_id || sessionId;
+  function finishJob(job) {
+    stopFollowRef.current?.();
+    stopFollowRef.current = null;
+    localStorage.removeItem("sovereign-active-job");
+    setBusy(false);
+    setActiveJob(null);
+    if (job.status === "done" && job.result) {
+      const result = job.result;
+      const returnedSession = result.session_id || job.session_id;
+      ownSessionRef.current = returnedSession;
       setSessionId(returnedSession);
       localStorage.setItem("sovereign-session", returnedSession);
       setMessages((current) => [
@@ -259,12 +274,75 @@ function ChatView({ settings, setSettings }) {
         },
       ]);
       setArtifacts(result.artifacts || []);
-      setFile(null);
-    } catch (requestError) {
-      if (requestError.name !== "AbortError") setError(requestError.message);
-    } finally {
+    } else if (job.status === "error") {
+      setError(job.error || "The request failed.");
+    }
+  }
+
+  async function followJob(jobId) {
+    localStorage.setItem("sovereign-active-job", jobId);
+    setBusy(true);
+    let job;
+    try {
+      job = await api.job(jobId);
+    } catch {
+      localStorage.removeItem("sovereign-active-job");
       setBusy(false);
-      abortRef.current = null;
+      return;
+    }
+    if (["done", "error", "cancelled"].includes(job.status)) {
+      finishJob(job);
+      return;
+    }
+    setActiveJob({ id: jobId, status: job.status, position: job.position, stages: [] });
+    stopFollowRef.current?.();
+    stopFollowRef.current = api.followJob(jobId, async (event) => {
+      if (["done", "error", "cancelled"].includes(event.type)) {
+        finishJob(await api.job(jobId));
+        return;
+      }
+      setActiveJob((current) =>
+        current && {
+          ...current,
+          status: "running",
+          stages: current.stages.some((stage) => stage.index === event.index)
+            ? current.stages
+            : [...current.stages, event],
+        }
+      );
+    });
+  }
+
+  async function sendMessage(event) {
+    event.preventDefault();
+    if ((!prompt.trim() && !file) || busy) return;
+    const userPrompt = prompt.trim();
+    setMessages((current) => [
+      ...current,
+      { role: "user", content: userPrompt || "(sent a file)", attachment: file?.name },
+    ]);
+    setPrompt("");
+    setError("");
+    setBusy(true);
+    try {
+      const job = await api.submitJob({ ...settings, prompt: userPrompt, sessionId, file });
+      setFile(null);
+      ownSessionRef.current = job.session_id;
+      setSessionId(job.session_id);
+      localStorage.setItem("sovereign-session", job.session_id);
+      followJob(job.job_id);
+    } catch (requestError) {
+      setBusy(false);
+      setError(requestError.message);
+    }
+  }
+
+  async function cancelJob() {
+    if (!activeJob) return;
+    try {
+      await api.cancelJob(activeJob.id);
+    } catch (requestError) {
+      setError(requestError.message);
     }
   }
 
@@ -284,7 +362,10 @@ function ChatView({ settings, setSettings }) {
         <div className="session-label">
           Current session <code>{sessionId || "Not started"}</code>
         </div>
-        <section className="control-group">
+        <button className="secondary full mobile-only" onClick={() => setShowControls(!showControls)}>
+          {showControls ? "Hide model settings" : "Model settings"}
+        </button>
+        <section className={`control-group ${showControls ? "" : "collapsible"}`}>
           <h3>Model routing</h3>
           <select
             value={settings.modelId}
@@ -328,7 +409,7 @@ function ChatView({ settings, setSettings }) {
             />
           </label>
         </section>
-        <section className="control-group sentry-mini">
+        <section className={`control-group sentry-mini ${showControls ? "" : "collapsible"}`}>
           <h3>Network sentry</h3>
           <SentryBadge />
         </section>
@@ -358,6 +439,7 @@ function ChatView({ settings, setSettings }) {
             <article className={`message ${message.role}`} key={`${message.role}-${index}`}>
               <div className="message-role">{message.role === "user" ? "You" : "Sovereign AI"}</div>
               <div className="message-content">{message.content}</div>
+              {message.attachment && <small className="file-pill">📎 {message.attachment}</small>}
               {message.selectedModel && (
                 <small className="model-chip">{message.selectedModel}</small>
               )}
@@ -378,9 +460,22 @@ function ChatView({ settings, setSettings }) {
           {busy && (
             <div className="message assistant pending">
               <div className="message-role">Sovereign AI</div>
-              <div className="loader">Processing locally...</div>
+              {activeJob?.status === "queued" ? (
+                <div className="loader">
+                  Waiting for the GPU{activeJob.position > 1 ? ` (${activeJob.position - 1} ahead of you)` : ""}…
+                </div>
+              ) : (
+                <ol className="job-stages">
+                  {(activeJob?.stages || []).map((stage) => (
+                    <li key={stage.index} className={stage.type}>{stage.message}</li>
+                  ))}
+                  <li className="loader">Working on your laptop's GPU…</li>
+                </ol>
+              )}
+              <small className="muted">You can close this page; the answer will be here when you come back.</small>
             </div>
           )}
+          <div ref={listEndRef} />
         </div>
 
         <form className="composer" onSubmit={sendMessage}>
@@ -393,21 +488,28 @@ function ChatView({ settings, setSettings }) {
                 </button>
               </span>
             ) : (
-              <label className="attach-button">
-                Attach file
-                <input
-                  type="file"
-                  accept=".txt,.pdf,.png,.jpg,.jpeg,.csv,.docx"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
-                />
-              </label>
+              <>
+                <label className="attach-button">
+                  📷 Camera
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+                <label className="attach-button">
+                  📎 File
+                  <input
+                    type="file"
+                    accept=".txt,.md,.pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.json,.docx,.pptx,.xlsx,.py,.js,.java,.sql"
+                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+              </>
             )}
-            {busy && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => abortRef.current?.abort()}
-              >
+            {activeJob?.status === "queued" && (
+              <button type="button" className="text-button" onClick={cancelJob}>
                 Cancel request
               </button>
             )}
@@ -416,10 +518,13 @@ function ChatView({ settings, setSettings }) {
             <textarea
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Ask Sovereign AI anything..."
+              placeholder={file ? "Add a question about this file (optional)" : "Ask Sovereign AI anything..."}
               rows="2"
+              enterKeyHint="send"
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                // On phones Enter adds a line; the send button sends.
+                const touch = window.matchMedia("(pointer: coarse)").matches;
+                if (e.key === "Enter" && !e.shiftKey && !touch) {
                   e.preventDefault();
                   sendMessage(e);
                 }
@@ -427,7 +532,7 @@ function ChatView({ settings, setSettings }) {
             />
             <button
               className="send-button"
-              disabled={busy || !prompt.trim()}
+              disabled={busy || (!prompt.trim() && !file)}
               aria-label="Send message"
             >
               ↑
@@ -860,6 +965,146 @@ function Status() {
 // Root App — auth state machine
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// DevicesPage — connect a phone by QR code, see and revoke signed-in devices
+// ---------------------------------------------------------------------------
+
+function DevicesPage() {
+  const [pair, setPair] = useState(null);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [devices, setDevices] = useState([]);
+  const [roles, setRoles] = useState(null);
+  const [error, setError] = useState("");
+
+  const loadDevices = () =>
+    api.devices().then((data) => setDevices(data.devices || [])).catch((e) => setError(e.message));
+
+  useEffect(() => {
+    loadDevices();
+    api.modelRoles().then(setRoles).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!pair) return undefined;
+    const timer = setInterval(() => {
+      setSecondsLeft((left) => {
+        if (left <= 1) {
+          clearInterval(timer);
+          setPair(null);
+          loadDevices();
+          return 0;
+        }
+        return left - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [pair]);
+
+  async function startPairing() {
+    setError("");
+    try {
+      const result = await api.pairStart();
+      setPair(result);
+      setSecondsLeft(result.expires_in);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  async function revoke(id) {
+    try {
+      await api.revokeDevice(id);
+      loadDevices();
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  const isLocalhost = pair && /\/\/(localhost|127\.0\.0\.1)/.test(pair.url);
+
+  return (
+    <main className="page panel">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">REMOTE CONTROL</p>
+          <h1>Use it from your phone.</h1>
+          <p className="muted">
+            Your phone sends the question or photo; this computer's GPU does the work. Nothing goes to the cloud.
+          </p>
+        </div>
+      </header>
+      <ErrorNotice error={error} />
+
+      <section className="pair-card">
+        {!pair ? (
+          <>
+            <ol className="steps">
+              <li>Connect your phone to the same Wi-Fi as this computer (or install Tailscale on both).</li>
+              <li>Press the button below and scan the QR code with your phone's camera.</li>
+              <li>On the phone, choose <strong>Add to Home screen</strong> to use it like an app.</li>
+            </ol>
+            <button className="primary" onClick={startPairing}>Show pairing QR code</button>
+          </>
+        ) : (
+          <div className="pair-qr">
+            {pair.qr_svg ? (
+              <div className="qr" dangerouslySetInnerHTML={{ __html: pair.qr_svg }} />
+            ) : (
+              <p className="muted">Install the <code>segno</code> package to show a QR code.</p>
+            )}
+            <div>
+              <p>Or open this address on the phone:</p>
+              <code className="pair-url">{pair.url}</code>
+              <p className="pair-code">Code: <strong>{pair.code}</strong></p>
+              <p className="muted">Works once. Expires in {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}.</p>
+              {isLocalhost && (
+                <p className="notice error">
+                  This address only works on this computer. Start the server with <code>--host 0.0.0.0</code> or set
+                  SOVEREIGN_PUBLIC_URL (see README).
+                </p>
+              )}
+              <button className="secondary" onClick={() => { setPair(null); loadDevices(); }}>Done</button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div className="section-heading">
+          <h2>Signed-in devices</h2>
+          <span>{devices.length}</span>
+        </div>
+        {devices.map((device) => (
+          <div className="artifact" key={device.id}>
+            <div>
+              <strong>{device.name}{device.current ? " (this device)" : ""}</strong>
+              <small>Last active {device.last_seen_at ? new Date(device.last_seen_at).toLocaleString() : "unknown"}</small>
+            </div>
+            {!device.current && (
+              <button className="secondary" onClick={() => revoke(device.id)}>Sign out</button>
+            )}
+          </div>
+        ))}
+      </section>
+
+      {roles && (
+        <section>
+          <div className="section-heading">
+            <h2>Models on this computer</h2>
+            <span>{roles.tier} tier</span>
+          </div>
+          <p className="muted">{roles.tier_note}</p>
+          {Object.entries(roles.models).map(([role, model]) => (
+            <div className="artifact" key={role}>
+              <div><strong>{role}</strong><small>{model}</small></div>
+            </div>
+          ))}
+        </section>
+      )}
+    </main>
+  );
+}
+
 export default function App() {
   const [page, setPage] = useState("chat");
   const [settings, setSettings] = useState({
@@ -873,8 +1118,34 @@ export default function App() {
   // "welcome" | "login" | "app"
   const [authScreen, setAuthScreen] = useState("welcome");
 
-  // On mount: check if there is already a valid server session cookie
+  const [authStatus, setAuthStatus] = useState({ needs_setup: false, signup_open: false });
+  const [pairError, setPairError] = useState("");
+
+  // On mount: redeem a pairing link (/#pair=CODE) if there is one, otherwise
+  // check if there is already a valid server session cookie.
   useEffect(() => {
+    const pairCode = new URLSearchParams(window.location.hash.slice(1)).get("pair");
+    if (pairCode) {
+      // Remove the code from the address bar and history right away.
+      window.history.replaceState(null, "", window.location.pathname);
+      api
+        .pairRedeem(pairCode)
+        .then((result) => {
+          localStorage.removeItem("sovereign-session");
+          setUser(result.user);
+          setAuthScreen("app");
+        })
+        .catch((e) => {
+          setPairError(e.message);
+          setAuthScreen("login");
+        })
+        .finally(() => setAuthLoading(false));
+      return undefined;
+    }
+    api.authStatus().then((status) => {
+      setAuthStatus(status);
+      if (status.needs_setup) setAuthScreen("signup");
+    }).catch(() => {});
     api
       .authMe()
       .then((result) => {
@@ -882,7 +1153,7 @@ export default function App() {
           setUser(result.user);
           setAuthScreen("app");
         } else {
-          setAuthScreen("welcome");
+          setAuthScreen((current) => (current === "signup" ? current : "welcome"));
         }
       })
       .catch(() => {
@@ -926,13 +1197,19 @@ export default function App() {
 
   // ── Welcome screen ─────────────────────────────────────────────────────────
   if (authScreen === "welcome") {
-    return <WelcomePage onContinue={() => setAuthScreen("login")} onSignup={() => setAuthScreen("signup")} />;
+    return (
+      <WelcomePage
+        onContinue={() => setAuthScreen("login")}
+        onSignup={authStatus.signup_open ? () => setAuthScreen("signup") : null}
+      />
+    );
   }
 
   // ── Login screen ───────────────────────────────────────────────────────────
   if (authScreen === "login") {
     return (
       <LoginPage
+        notice={pairError}
         onLogin={(nextUser) => {
           // Clear any leftover chat session from a previous user
           localStorage.removeItem("sovereign-session");
@@ -945,7 +1222,7 @@ export default function App() {
   }
 
   if (authScreen === "signup") {
-    return <SignupPage onSignup={(nextUser) => { localStorage.removeItem("sovereign-session"); setUser(nextUser); setAuthScreen("app"); }} onBack={() => setAuthScreen("welcome")} />;
+    return <SignupPage firstRun={authStatus.needs_setup} onSignup={(nextUser) => { localStorage.removeItem("sovereign-session"); setUser(nextUser); setAuthScreen("app"); }} onBack={() => setAuthScreen("welcome")} />;
   }
 
   // ── Authenticated app shell ────────────────────────────────────────────────
@@ -975,6 +1252,7 @@ export default function App() {
             ["chat", "Workbench"],
             ["models", "Model hub"],
             ["projects", "Projects"],
+            ["devices", "Phone & devices"],
             ["status", "System status"],
             ["settings", "Settings"],
           ].map(([id, label]) => (
@@ -997,6 +1275,7 @@ export default function App() {
       {page === "models" && <ModelHub />}
       {page === "projects" && <Projects />}
       {page === "status" && <Status />}
+      {page === "devices" && <DevicesPage />}
       {page === "settings" && <SettingsPage onSettingsSaved={(saved) => {
         setSettings({
           modelId: saved.default_model,

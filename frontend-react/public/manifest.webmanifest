@@ -1,0 +1,13 @@
+{
+  "name": "Sovereign AI Workbench",
+  "short_name": "Sovereign AI",
+  "description": "Private AI that runs on your own computer's GPU.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#091411",
+  "theme_color": "#10231f",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

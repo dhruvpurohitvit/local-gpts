@@ -101,7 +101,8 @@ RAG, a Python execution sandbox, and document generators.
         print(sample_file)
 
         chunk_count = ingest_document(
-            sample_file
+            sample_file,
+            owner="alice"
         )
 
         print("\nChunks stored in ChromaDB:")
@@ -110,8 +111,14 @@ RAG, a Python execution sandbox, and document generators.
         assert chunk_count > 0
 
         context = query_rag(
-            "What is Sovereign AI Workbench?"
+            "What is Sovereign AI Workbench?",
+            owner="alice"
         )
+
+        # Another user must never see alice's documents.
+        assert query_rag("What is Sovereign AI Workbench?", owner="bob") == ""
+        # No owner means no scope: fail closed.
+        assert query_rag("What is Sovereign AI Workbench?", owner="") == ""
 
         print("\nRetrieved RAG Context:")
         print(context)

@@ -76,7 +76,7 @@ def test_router():
 
     # Image routing
 
-    result = router.route(
+    result = router.route_role(
         "Analyze this image",
         file_path="workspace/test.png"
     )
@@ -86,11 +86,11 @@ def test_router():
         result
     )
 
-    assert result == "qwen2.5vl:7b"
+    assert result == "vision"
 
     # PDF routing
 
-    result = router.route(
+    result = router.route_role(
         "Read this scanned document",
         file_path="workspace/document.pdf"
     )
@@ -100,11 +100,11 @@ def test_router():
         result
     )
 
-    assert result == "qwen2.5vl:7b"
+    assert result == "vision"
 
     # Coding routing
 
-    result = router.route(
+    result = router.route_role(
         "Write a Python script"
     )
 
@@ -113,11 +113,11 @@ def test_router():
         result
     )
 
-    assert result == "qwen2.5-coder:3b"
+    assert result == "coder"
 
     # General routing
 
-    result = router.route(
+    result = router.route_role(
         "Explain artificial intelligence"
     )
 
@@ -126,7 +126,7 @@ def test_router():
         result
     )
 
-    assert result == "qwen2.5:3b"
+    assert result == "general"
 
     print("\nPASS: Smart Model Router")
 

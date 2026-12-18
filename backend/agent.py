@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.graph import END, StateGraph
 
 from backend.router import TaskRouter
+from backend.model_config import model_for
 from backend.db import db
 from backend.rag_engine import query_rag
 
@@ -619,8 +620,11 @@ class SovereignAgent:
 
         try:
 
+            # Only search documents owned by the user who owns this session.
+            owner = db.get_session_owner(state["session_id"])
             context = query_rag(
                 state["prompt"],
+                owner=owner,
                 top_k=3
             )
 
@@ -648,18 +652,12 @@ class SovereignAgent:
             log.info(f"[ROUTER] User explicitly requested model: {requested_model}")
             return {"selected_model": requested_model}
 
-        category = self.router.route(
+        category = self.router.route_role(
             prompt=state["prompt"],
             file_path=state["file_path"]
         )
-        
-        model_mapping = {
-            "general": "qwen2.5:3b",
-            "coder": "qwen2.5-coder:3b",
-            "vision": "qwen2.5vl:7b"
-        }
 
-        selected_model = model_mapping.get(category, category)
+        selected_model = model_for(category)
         log.info(f"[ROUTER] Auto-routed category '{category}' -> {selected_model}")
 
         return {
@@ -748,7 +746,7 @@ class SovereignAgent:
         config = state.get("config", {})
         temp = config.get("temperature", 0.0)
         ctx = config.get("num_ctx", 8192)
-        model_name = state.get("selected_model", "qwen2.5:3b")
+        model_name = state.get("selected_model") or model_for("general")
 
         llm = model_manager.get_llm(model_name, temperature=temp, num_ctx=ctx)
 
@@ -1250,7 +1248,7 @@ RULES:
         config = state.get("config", {})
         temp = config.get("temperature", 0.0)
         ctx = config.get("num_ctx", 8192)
-        model_name = state.get("selected_model", "qwen2.5-coder:3b")
+        model_name = state.get("selected_model") or model_for("coder")
 
         llm = model_manager.get_llm(model_name, temperature=temp, num_ctx=ctx)
 
@@ -1697,6 +1695,47 @@ No explanations.
 
         self.get_workspace_path(session_id)
         
+        return self.graph.invoke(
+            self._initial_state(prompt, session_id, file_path, config)
+        )
+
+    # Human-readable label for each graph step, shown live on the phone.
+    STAGE_LABELS = {
+        "rag": "Searching your documents",
+        "router": "Choosing a model",
+        "artifact": "Creating the document",
+        "llm": "Thinking",
+        "sandbox": "Running the code in the sandbox",
+        "self_correct": "Fixing an error and retrying",
+        "no_execution": "Preparing the answer",
+        "success": "Finishing up",
+        "failure": "Finishing up",
+        "persist": "Saving the conversation",
+    }
+
+    def stream_run(
+        self,
+        prompt: str,
+        session_id: str,
+        file_path: str = None,
+        config: dict = None
+    ):
+        """
+        Run the graph and yield (node_name, state_so_far) after every step,
+        so a caller can report progress. The last state yielded is the result.
+        """
+        if not db.session_exists(session_id):
+            db.create_session_with_id(session_id)
+        self.get_workspace_path(session_id)
+
+        state = self._initial_state(prompt, session_id, file_path, config)
+        for chunk in self.graph.stream(state, stream_mode="updates"):
+            for node_name, update in chunk.items():
+                if update:
+                    state.update(update)
+                yield node_name, state
+
+    def _initial_state(self, prompt, session_id, file_path, config):
         if config is None:
             config = {"model_id": "auto", "temperature": 0.0, "num_ctx": 8192, "system_prompt": ""}
 
@@ -1716,8 +1755,7 @@ No explanations.
             "artifact_name": "",
             "artifact_path": ""
         }
-
-        return self.graph.invoke(initial_state)
+        return initial_state
 
 
     # ==========================================================
@@ -1755,7 +1793,7 @@ No explanations.
             "file_path": None,
 
             "selected_model":
-                "qwen2.5-coder:3b",
+                model_for("coder"),
 
             "rag_context": "",
 

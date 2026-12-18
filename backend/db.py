@@ -11,7 +11,7 @@ PROJECT_ROOT = os.path.abspath(
     )
 )
 
-DEFAULT_DB_PATH = os.path.join(
+DEFAULT_DB_PATH = os.getenv("SOVEREIGN_DB_PATH") or os.path.join(
     PROJECT_ROOT,
     "storage",
     "app_state.db"
@@ -148,6 +148,8 @@ class DatabaseManager:
                 created_at TIMESTAMP NOT NULL
             )
         """)
+        self.add_column_if_missing(cursor, "auth_sessions", "device_name", "TEXT")
+        self.add_column_if_missing(cursor, "auth_sessions", "last_seen_at", "TIMESTAMP")
 
 
         # ------------------------------------------------------
@@ -428,6 +430,15 @@ class DatabaseManager:
         connection.close()
         return row is not None and row["user_id"] == user_id
 
+    def get_session_owner(self, session_id):
+        """Return the username that owns a chat session, or None."""
+        connection = self.get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT user_id FROM sessions WHERE session_id = ?", (session_id,))
+        row = cursor.fetchone()
+        connection.close()
+        return row["user_id"] if row else None
+
     def ensure_user(self, username, name, email, password_hash=None):
         connection = self.get_connection()
         connection.execute(
@@ -443,6 +454,14 @@ class DatabaseManager:
             )
         connection.commit()
         connection.close()
+
+    def count_users(self):
+        connection = self.get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT COUNT(*) AS n FROM users")
+        row = cursor.fetchone()
+        connection.close()
+        return row["n"]
 
     def user_exists(self, username):
         connection = self.get_connection()
@@ -503,14 +522,48 @@ class DatabaseManager:
         connection.close()
         return session_ids
 
-    def create_auth_session(self, token_hash, username, expires_at):
+    def create_auth_session(self, token_hash, username, expires_at, device_name=None):
         connection = self.get_connection()
+        now = datetime.now().isoformat()
         connection.execute(
-            "INSERT INTO auth_sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)",
-            (token_hash, username, expires_at, datetime.now().isoformat()),
+            "INSERT INTO auth_sessions (token_hash, username, expires_at, created_at, device_name, last_seen_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (token_hash, username, expires_at, now, device_name, now),
         )
         connection.commit()
         connection.close()
+
+    def touch_auth_session(self, token_hash):
+        connection = self.get_connection()
+        connection.execute(
+            "UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?",
+            (datetime.now().isoformat(), token_hash),
+        )
+        connection.commit()
+        connection.close()
+
+    def list_auth_sessions(self, username):
+        connection = self.get_connection()
+        rows = connection.execute(
+            "SELECT token_hash, device_name, created_at, last_seen_at, expires_at FROM auth_sessions "
+            "WHERE username = ? ORDER BY COALESCE(last_seen_at, created_at) DESC",
+            (username,),
+        ).fetchall()
+        connection.close()
+        return [dict(row) for row in rows]
+
+    def delete_auth_session_for_user(self, username, token_hash_prefix):
+        """Revoke one of the user's own sessions, identified by its hash prefix."""
+        if len(token_hash_prefix) < 12:
+            return 0
+        connection = self.get_connection()
+        removed = connection.execute(
+            "DELETE FROM auth_sessions WHERE username = ? AND token_hash LIKE ?",
+            (username, token_hash_prefix.replace("%", "").replace("_", "") + "%"),
+        ).rowcount
+        connection.commit()
+        connection.close()
+        return removed
 
     def get_auth_session(self, token_hash):
         connection = self.get_connection()

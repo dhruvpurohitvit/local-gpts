@@ -10,27 +10,27 @@ def main():
     print("=" * 45)
 
     # Test 1: Coding prompt
-    result = router.route("Write a Python script")
+    result = router.route_role("Write a Python script")
 
     print("\nTest 1: Coding Prompt")
     print("Selected model:", result)
 
-    assert result == "qwen2.5-coder:3b"
+    assert result == "coder"
 
     print("PASS")
 
     # Test 2: General prompt
-    result = router.route("Explain artificial intelligence")
+    result = router.route_role("Explain artificial intelligence")
 
     print("\nTest 2: General Prompt")
     print("Selected model:", result)
 
-    assert result == "qwen2.5:3b"
+    assert result == "general"
 
     print("PASS")
 
     # Test 3: File / Vision prompt
-    result = router.route(
+    result = router.route_role(
         "Analyze this uploaded file",
         has_file=True
     )
@@ -38,7 +38,7 @@ def main():
     print("\nTest 3: File Prompt")
     print("Selected model:", result)
 
-    assert result == "qwen2.5vl:7b"
+    assert result == "vision"
 
     print("PASS")
 

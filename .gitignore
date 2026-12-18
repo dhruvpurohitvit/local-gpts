@@ -41,3 +41,12 @@ Thumbs.db
 
 # Large local models
 models/
+# App state (users, sessions, jobs) and downloaded model weights
+storage/
+models/downloads/
+logs/
+
+# Frontend build output and dependencies
+frontend-react/node_modules/
+frontend-react/dist/
+frontend-react/.vite/
