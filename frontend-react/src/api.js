@@ -201,6 +201,29 @@ export const api = {
   createProject: (name, description) =>
     request("/projects", { method: "POST", body: formData({ name, description }) }),
 
+  // Joining with an invite, and what the signed-in person may do
+  invitePreview: (code) => request(`/auth/invite/${encodeURIComponent(code)}`, { _skipAuthEvent: true }),
+  join: (values) =>
+    request("/auth/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+      _skipAuthEvent: true,
+    }),
+  access: () => request("/me/access"),
+  consent: () => request("/me/consent", { method: "POST" }),
+  deleteMe: () => request("/me", { method: "DELETE" }),
+
+  // Host dashboard (owner only)
+  adminOverview: () => request("/admin/overview"),
+  adminSettings: (values) => request("/admin/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }),
+  createInvite: (values) => request("/admin/invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }),
+  revokeInvite: (id) => request(`/admin/invites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  updateMember: (username, values) => request(`/admin/members/${encodeURIComponent(username)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }),
+  deleteMember: (username) => request(`/admin/members/${encodeURIComponent(username)}`, { method: "DELETE" }),
+  memberSessions: (username) => request(`/admin/members/${encodeURIComponent(username)}/sessions`),
+  memberHistory: (username, sessionId) => request(`/admin/members/${encodeURIComponent(username)}/history/${encodeURIComponent(sessionId)}`),
+
   // System
   sentry: () => request("/sentry/status"),
   gpu: () => request("/system/gpu"),

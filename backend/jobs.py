@@ -11,7 +11,12 @@ locking its screen or losing signal mid-answer.
 So every request becomes a *job*:
 
 * It is written to SQLite first, so it survives a closed browser tab.
-* A fixed number of workers (default 1, i.e. one GPU) run jobs in order.
+* A fixed number of workers (default 1, i.e. one GPU) run jobs. The order is
+  fair rather than first-come: the owner's own jobs ("host" lane) go first,
+  then guests take turns, so one friend sending twenty questions cannot make
+  everyone else wait behind all twenty.
+* Before each job the queue asks a gate (backend/gpu_guard.py) whether the GPU
+  may start now, so a hot laptop gets time to cool down.
 * While a job runs, each step of the agent ("Searching your documents",
   "Running the code in the sandbox", ...) is recorded as an event that the
   phone can stream or poll and pick up again after reconnecting.
@@ -26,7 +31,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import sqlite3
 import threading
 import time
@@ -58,12 +62,29 @@ class _Live:
 
 
 class JobQueue:
-    def __init__(self, db_path: str, handler: Handler, workers: int = 1, max_queued_per_user: int = 20):
+    def __init__(
+        self,
+        db_path: str,
+        handler: Handler,
+        workers: int = 1,
+        max_queued_per_user: int = 20,
+        gate: Callable[[], str | None] | None = None,
+        blocked_lanes: Callable[[], set] | None = None,
+        on_finished: Callable[[], None] | None = None,
+        poll_seconds: float = 3.0,
+    ):
         self.db_path = db_path
         self.handler = handler
         self.workers = max(1, workers)
         self.max_queued_per_user = max_queued_per_user
-        self._queue: "queue.Queue[str | None]" = queue.Queue()
+        self.gate = gate or (lambda: None)
+        self.blocked_lanes = blocked_lanes or (lambda: set())
+        self.on_finished = on_finished or (lambda: None)
+        self.poll_seconds = poll_seconds
+        self.hold_reason: str | None = None
+        self._wake = threading.Condition()
+        self._pick_lock = threading.Lock()
+        self._stopping = False
         self._live: dict[str, _Live] = {}
         self._live_lock = threading.Lock()
         self._threads: list[threading.Thread] = []
@@ -99,6 +120,10 @@ class JobQueue:
                 """
             )
             connection.execute("CREATE INDEX IF NOT EXISTS jobs_user_created ON jobs(user_id, created_at)")
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+            if "lane" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN lane TEXT NOT NULL DEFAULT 'host'")
+            connection.execute("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at)")
 
     def _update(self, job_id: str, **fields: Any) -> None:
         columns = ", ".join(f"{name} = ?" for name in fields)
@@ -128,22 +153,35 @@ class JobQueue:
             ]
         for job_id in queued:
             self._register_live(job_id)
-            self._queue.put(job_id)
+        self._stopping = False
         for index in range(self.workers):
             thread = threading.Thread(target=self._worker, name=f"gpu-worker-{index}", daemon=True)
             thread.start()
             self._threads.append(thread)
 
     def stop(self, timeout: float = 5) -> None:
-        for _ in self._threads:
-            self._queue.put(None)
+        self._stopping = True
+        self.notify()
         for thread in self._threads:
             thread.join(timeout)
         self._threads.clear()
 
     # ------------------------------------------------------------------- public
 
-    def submit(self, user_id: str, session_id: str, prompt: str, params: dict, file_name: str | None = None) -> dict:
+    def notify(self) -> None:
+        """Wake the workers (new job, or sharing un-paused)."""
+        with self._wake:
+            self._wake.notify_all()
+
+    def submit(
+        self,
+        user_id: str,
+        session_id: str,
+        prompt: str,
+        params: dict,
+        file_name: str | None = None,
+        lane: str = "host",
+    ) -> dict:
         with self._connect() as connection:
             (pending,) = connection.execute(
                 "SELECT COUNT(*) FROM jobs WHERE user_id = ? AND status IN ('queued', 'running')", (user_id,)
@@ -153,13 +191,14 @@ class JobQueue:
             job_id = uuid.uuid4().hex
             connection.execute(
                 """
-                INSERT INTO jobs (job_id, user_id, session_id, status, prompt, params_json, file_name, stage, created_at)
-                VALUES (?, ?, ?, 'queued', ?, ?, ?, 'Waiting for the GPU', ?)
+                INSERT INTO jobs (job_id, user_id, session_id, status, prompt, params_json, file_name, stage,
+                                  created_at, lane)
+                VALUES (?, ?, ?, 'queued', ?, ?, ?, 'Waiting for the GPU', ?, ?)
                 """,
-                (job_id, user_id, session_id, prompt, json.dumps(params), file_name, _now()),
+                (job_id, user_id, session_id, prompt, json.dumps(params), file_name, _now(), lane),
             )
         self._register_live(job_id)
-        self._queue.put(job_id)
+        self.notify()
         return self.get(job_id, user_id)
 
     def get(self, job_id: str, user_id: str) -> dict | None:
@@ -186,15 +225,59 @@ class JobQueue:
         return jobs
 
     def position(self, job_id: str) -> int:
-        """1 = next to run. 0 = not waiting."""
+        """1 = next to run. 0 = not waiting. Follows the same fair order as the workers."""
+        order = [row["job_id"] for row in self._fair_order(include_blocked=True)]
+        return order.index(job_id) + 1 if job_id in order else 0
+
+    def overview(self) -> dict:
+        """Queue state for the host dashboard (no prompts: those may be private)."""
         with self._connect() as connection:
-            row = connection.execute("SELECT created_at, status FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-            if not row or row["status"] != "queued":
-                return 0
-            (ahead,) = connection.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND created_at < ?", (row["created_at"],)
-            ).fetchone()
-        return ahead + 1
+            running = [
+                {"job_id": row["job_id"], "user_id": row["user_id"], "stage": row["stage"], "started_at": row["started_at"]}
+                for row in connection.execute("SELECT * FROM jobs WHERE status = 'running'")
+            ]
+        waiting = [
+            {"job_id": row["job_id"], "user_id": row["user_id"], "lane": row["lane"], "created_at": row["created_at"]}
+            for row in self._fair_order(include_blocked=True)
+        ]
+        return {"running": running, "waiting": waiting, "hold_reason": self.hold_reason}
+
+    def _fair_order(self, include_blocked: bool = False) -> list[sqlite3.Row]:
+        """
+        Queued jobs in the order they will run:
+        1. the host lane (owner and trusted members), oldest first;
+        2. guests round-robin: whoever was served least recently goes next,
+           and each guest's own jobs stay in the order they sent them.
+        """
+        blocked = set() if include_blocked else self.blocked_lanes()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT job_id, user_id, lane, created_at FROM jobs WHERE status = 'queued' ORDER BY created_at"
+            ).fetchall()
+            served = {
+                row["user_id"]: row["last"]
+                for row in connection.execute(
+                    "SELECT user_id, MAX(started_at) AS last FROM jobs WHERE started_at IS NOT NULL GROUP BY user_id"
+                )
+            }
+        rows = [row for row in rows if row["lane"] not in blocked]
+        host = [row for row in rows if row["lane"] == "host"]
+        per_guest: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            if row["lane"] != "host":
+                per_guest.setdefault(row["user_id"], []).append(row)
+        order = list(host)
+        turn = 0
+        # Sort key: never served first, then least recently served, then who asked first.
+        last_turn = {user: (0, served.get(user) or "", jobs[0]["created_at"]) for user, jobs in per_guest.items()}
+        while per_guest:
+            user = min(per_guest, key=lambda name: last_turn[name])
+            order.append(per_guest[user].pop(0))
+            turn += 1
+            last_turn[user] = (1, f"{turn:09d}", "")
+            if not per_guest[user]:
+                del per_guest[user]
+        return order
 
     def cancel(self, job_id: str, user_id: str) -> bool:
         """Cancel a job that has not started. A running job cannot be interrupted safely."""
@@ -286,22 +369,44 @@ class JobQueue:
             self._live.pop(job_id, None)
 
     def _worker(self) -> None:
-        while True:
-            job_id = self._queue.get()
+        while not self._stopping:
+            job_id = self._claim_next()
             if job_id is None:
-                return
+                with self._wake:
+                    if not self._stopping:
+                        self._wake.wait(timeout=self.poll_seconds)
+                continue
             try:
                 self._run(job_id)
             finally:
-                self._queue.task_done()
+                try:
+                    self.on_finished()
+                except Exception:
+                    pass
+
+    def _claim_next(self) -> str | None:
+        """Pick the next job fairly and mark it running, or return None to wait."""
+        with self._pick_lock:
+            reason = self.gate()
+            self.hold_reason = reason
+            if reason:
+                return None
+            for row in self._fair_order():
+                with self._connect() as connection:
+                    claimed = connection.execute(
+                        "UPDATE jobs SET status = 'running', started_at = ? WHERE job_id = ? AND status = 'queued'",
+                        (_now(), row["job_id"]),
+                    ).rowcount
+                if claimed:
+                    return row["job_id"]
+            return None
 
     def _run(self, job_id: str) -> None:
         with self._connect() as connection:
             row = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-        if not row or row["status"] != "queued":
-            return  # cancelled while waiting
+        if not row or row["status"] != "running":
+            return
         job = self._row_to_job(row)
-        self._update(job_id, status="running", started_at=_now())
         self._append_event(job_id, "started", "Started on the GPU")
 
         def emit(event_type: str, message: str) -> None:

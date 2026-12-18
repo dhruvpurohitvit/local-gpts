@@ -1179,6 +1179,11 @@ RULES:
         state: AgentState
     ):
 
+        # Guests the host has not allowed to run code never reach the sandbox.
+        if not (state.get("config") or {}).get("allow_code", True):
+
+            return "skip"
+
         # Execute ONLY when user explicitly asks to run code
 
         if not self.is_execution_request(

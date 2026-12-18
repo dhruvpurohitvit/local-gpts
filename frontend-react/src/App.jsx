@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { AccessBar, ConsentGate, HostPage, JoinPage } from "./Sharing";
 
 const popularModels = [
   ["qwen2.5:3b", "Fast general-purpose assistant"],
@@ -26,7 +27,7 @@ function ErrorNotice({ error }) {
 // WelcomePage — shown to visitors before they start login
 // ---------------------------------------------------------------------------
 
-function WelcomePage({ onContinue, onSignup }) {
+function WelcomePage({ onContinue, onSignup, onJoin }) {
   return (
     <main className="welcome-shell">
       <section className="welcome-content">
@@ -43,6 +44,9 @@ function WelcomePage({ onContinue, onSignup }) {
           </button>
           {onSignup && (
             <button className="text-button welcome-signup" onClick={onSignup}>Create a new account</button>
+          )}
+          {onJoin && (
+            <button className="text-button welcome-signup" onClick={onJoin}>I have an invite code</button>
           )}
           <p className="muted welcome-hint">On a phone? Open <strong>Phone &amp; devices</strong> on your computer and scan the QR code instead of typing a password.</p>
         </div>
@@ -178,7 +182,7 @@ function SentryBadge() {
 // ChatView
 // ---------------------------------------------------------------------------
 
-function ChatView({ settings, setSettings }) {
+function ChatView({ settings, setSettings, access, refreshAccess }) {
   const [sessionId, setSessionId] = useState(
     () => localStorage.getItem("sovereign-session") || ""
   );
@@ -294,7 +298,7 @@ function ChatView({ settings, setSettings }) {
       finishJob(job);
       return;
     }
-    setActiveJob({ id: jobId, status: job.status, position: job.position, stages: [] });
+    setActiveJob({ id: jobId, status: job.status, position: job.position, stage: job.stage, stages: [] });
     stopFollowRef.current?.();
     stopFollowRef.current = api.followJob(jobId, async (event) => {
       if (["done", "error", "cancelled"].includes(event.type)) {
@@ -326,6 +330,7 @@ function ChatView({ settings, setSettings }) {
     setBusy(true);
     try {
       const job = await api.submitJob({ ...settings, prompt: userPrompt, sessionId, file });
+      refreshAccess?.();
       setFile(null);
       ownSessionRef.current = job.session_id;
       setSessionId(job.session_id);
@@ -334,8 +339,23 @@ function ChatView({ settings, setSettings }) {
     } catch (requestError) {
       setBusy(false);
       setError(requestError.message);
+      refreshAccess?.();
     }
   }
+
+  // While waiting in the queue, refresh our place in line (guests take turns,
+  // and the GPU may be cooling down) so the wait never looks frozen.
+  useEffect(() => {
+    if (activeJob?.status !== "queued") return undefined;
+    const timer = setInterval(() => {
+      api.job(activeJob.id).then((job) => {
+        setActiveJob((current) =>
+          current && current.status === "queued" ? { ...current, position: job.position, stage: job.stage } : current
+        );
+      }).catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [activeJob?.id, activeJob?.status]);
 
   async function cancelJob() {
     if (!activeJob) return;
@@ -426,6 +446,7 @@ function ChatView({ settings, setSettings }) {
           </div>
           <span className="status-dot">Backend connected</span>
         </header>
+        <AccessBar access={access} />
         <ErrorNotice error={error} />
         <div className="message-list">
           {!messages.length && (
@@ -462,7 +483,8 @@ function ChatView({ settings, setSettings }) {
               <div className="message-role">Sovereign AI</div>
               {activeJob?.status === "queued" ? (
                 <div className="loader">
-                  Waiting for the GPU{activeJob.position > 1 ? ` (${activeJob.position - 1} ahead of you)` : ""}…
+                  {activeJob.stage && activeJob.stage !== "Waiting for the GPU" ? activeJob.stage : "Waiting for the GPU"}
+                  {activeJob.position > 1 ? ` (${activeJob.position - 1} ahead of you)` : ""}…
                 </div>
               ) : (
                 <ol className="job-stages">
@@ -487,6 +509,8 @@ function ChatView({ settings, setSettings }) {
                   ×
                 </button>
               </span>
+            ) : access && !access.allow_files ? (
+              <small className="muted">The host has not enabled uploads for you.</small>
             ) : (
               <>
                 <label className="attach-button">
@@ -532,7 +556,7 @@ function ChatView({ settings, setSettings }) {
             />
             <button
               className="send-button"
-              disabled={busy || (!prompt.trim() && !file)}
+              disabled={busy || (!prompt.trim() && !file) || (access && !access.can_send)}
               aria-label="Send message"
             >
               ↑
@@ -1120,11 +1144,24 @@ export default function App() {
 
   const [authStatus, setAuthStatus] = useState({ needs_setup: false, signup_open: false });
   const [pairError, setPairError] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+  const [access, setAccess] = useState(null);
+  const refreshAccess = () => api.access().then(setAccess).catch(() => {});
 
   // On mount: redeem a pairing link (/#pair=CODE) if there is one, otherwise
   // check if there is already a valid server session cookie.
   useEffect(() => {
-    const pairCode = new URLSearchParams(window.location.hash.slice(1)).get("pair");
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const inviteCode = hashParams.get("join");
+    if (inviteCode) {
+      // An invite link from the host: go straight to the join screen.
+      window.history.replaceState(null, "", window.location.pathname);
+      setJoinCode(inviteCode);
+      setAuthScreen("join");
+      setAuthLoading(false);
+      return undefined;
+    }
+    const pairCode = hashParams.get("pair");
     if (pairCode) {
       // Remove the code from the address bar and history right away.
       window.history.replaceState(null, "", window.location.pathname);
@@ -1173,6 +1210,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!user) return undefined;
+    refreshAccess();
+    // Limits, pauses and privacy changes made by the host show up within a minute.
+    const timer = setInterval(refreshAccess, 60000);
+    return () => clearInterval(timer);
+  }, [user]);
+
+  useEffect(() => {
     if (!user) return;
     api.userSettings().then((saved) => {
       setSettings({
@@ -1201,6 +1246,7 @@ export default function App() {
       <WelcomePage
         onContinue={() => setAuthScreen("login")}
         onSignup={authStatus.signup_open ? () => setAuthScreen("signup") : null}
+        onJoin={() => setAuthScreen("join")}
       />
     );
   }
@@ -1216,6 +1262,16 @@ export default function App() {
           setUser(nextUser);
           setAuthScreen("app");
         }}
+        onBack={() => setAuthScreen("welcome")}
+      />
+    );
+  }
+
+  if (authScreen === "join") {
+    return (
+      <JoinPage
+        initialCode={joinCode}
+        onJoined={(nextUser) => { localStorage.removeItem("sovereign-session"); setUser(nextUser); setAuthScreen("app"); }}
         onBack={() => setAuthScreen("welcome")}
       />
     );
@@ -1237,6 +1293,27 @@ export default function App() {
     setAuthScreen("welcome");
   }
 
+  if (access?.needs_consent) {
+    return (
+      <ConsentGate
+        access={access}
+        onAccepted={setAccess}
+        onLeave={() => { localStorage.removeItem("sovereign-session"); setUser(null); setAccess(null); setAuthScreen("welcome"); }}
+      />
+    );
+  }
+
+  const role = access?.role || user.role;
+  const navItems = [
+    ["chat", "Workbench"],
+    ...(role === "guest" ? [] : [["models", "Model hub"]]),
+    ["projects", "Projects"],
+    ["devices", "Phone & devices"],
+    ...(role === "owner" ? [["host", "Host"]] : []),
+    ...(role === "guest" ? [] : [["status", "System status"]]),
+    ["settings", "Settings"],
+  ];
+
   return (
     <div className="app-shell">
       <nav className="topbar">
@@ -1248,14 +1325,7 @@ export default function App() {
           </div>
         </div>
         <div className="nav-links">
-          {[
-            ["chat", "Workbench"],
-            ["models", "Model hub"],
-            ["projects", "Projects"],
-            ["devices", "Phone & devices"],
-            ["status", "System status"],
-            ["settings", "Settings"],
-          ].map(([id, label]) => (
+          {navItems.map(([id, label]) => (
             <button
               className={page === id ? "active" : ""}
               key={id}
@@ -1271,10 +1341,11 @@ export default function App() {
         </div>
       </nav>
 
-      {page === "chat" && <ChatView settings={settings} setSettings={setSettings} />}
-      {page === "models" && <ModelHub />}
+      {page === "chat" && <ChatView settings={settings} setSettings={setSettings} access={access} refreshAccess={refreshAccess} />}
+      {page === "models" && role !== "guest" && <ModelHub />}
+      {page === "host" && role === "owner" && <HostPage />}
       {page === "projects" && <Projects />}
-      {page === "status" && <Status />}
+      {page === "status" && role !== "guest" && <Status />}
       {page === "devices" && <DevicesPage />}
       {page === "settings" && <SettingsPage onSettingsSaved={(saved) => {
         setSettings({

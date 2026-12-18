@@ -43,6 +43,7 @@ Teams that handle confidential data (banks, hospitals, legal and government team
 - **Code generation and execution** in a network-isolated Docker sandbox, with automatic error correction.
 - **File generation.** Ask for a Word document, a PowerPoint deck or a CSV and download it.
 - **Phone remote.** QR pairing, a mobile layout, live step-by-step progress, resume after reconnecting, a list of signed-in devices with remote sign-out, and installation to the home screen over HTTPS.
+- **Share your GPU with friends.** Invite links with an expiry, a people limit and a daily message limit; guests take turns fairly behind your own jobs; one switch pauses all guests; jobs pause when the GPU runs hot. See [Share with friends](#share-with-friends).
 - **Model hub.** Search Hugging Face, download GGUF files and load them into Ollama, or pull Ollama models by name.
 - **Accounts and settings.** Per-user sessions, history, default model, temperature, context size and retention period.
 
@@ -105,6 +106,60 @@ Over HTTPS the phone can **install the app to the home screen** (Chrome: ⋮ →
 
 ---
 
+## Share with friends
+
+Your laptop becomes a small AI server for friends, classmates or a project group. They use it from their own phone or laptop, on any network, and your GPU does the work.
+
+### 1. Give the server a public HTTPS address (free)
+
+Friends are not on your Tailscale network, so use **Tailscale Funnel**. It publishes one port at a fixed `https://<your-pc>.<tailnet>.ts.net` address, with a real certificate. You don't need to open router ports or know your IP.
+
+```bash
+# once: install Tailscale, sign in, and enable Funnel for your tailnet when it asks
+tailscale funnel --bg 8000
+
+export SOVEREIGN_PUBLIC_URL=https://<your-pc>.<tailnet>.ts.net
+export AUTH_COOKIE_SECURE=true
+python -m backend.serve
+```
+
+Stop sharing on the internet at any time with `tailscale funnel --bg off` (or `tailscale funnel reset`).
+
+### 2. Invite people
+
+Open **Host → Invite someone**. Set:
+
+- a label (for example "Project group"),
+- an expiry from 1 hour to 30 days,
+- how many people may use the invite,
+- their messages per day,
+- whether they may upload photos and files, and whether they may run code.
+
+You get a link and a QR code to send. The code is shown once and stored only as a hash. Invites can be revoked.
+
+A friend opens the link, sees what they get and the privacy notice, picks a username and password, and is in. Their phone can install the app to the home screen like any other app.
+
+### 3. Stay in control
+
+| Control | What it does |
+|---|---|
+| **Pause guests** | Guests' messages wait (or are refused) while yours keep running. Use it when you need the GPU. |
+| **Fair queue** | Your own messages go first. Guests then take turns, so one person sending 20 questions can't block everyone. |
+| **Heat guard** | No new job starts above 83 °C. Jobs resume below 72 °C. Change these with `SOVEREIGN_GPU_PAUSE_C` / `SOVEREIGN_GPU_RESUME_C`, and add a pause between jobs with `SOVEREIGN_JOB_COOLDOWN_S`. |
+| **Per-person limits** | Change a person's daily limit, block their uploads, turn them off (signs them out everywhere), or delete them with all their chats, files and indexed documents. |
+| **Model and machine pages** | Only for you. Guests cannot pull models, load models, or see system pages. |
+
+### Privacy: private mode and team mode
+
+You pick one mode for the server, and every guest sees it before joining.
+
+- **Private (default):** you see who used the server, how much, and when. You don't see what they wrote.
+- **Team:** you can also read guests' conversations, for example in a project group where you help each other. When you switch to team mode, each guest must accept the new notice before they can send again. Chats from before they accept are not shown to you.
+
+Guests can delete their own account and data at any time. Even in private mode, their messages are processed and stored on your laptop. Treat that data with care, and don't use team mode without telling people (the app makes sure they are told).
+
+---
+
 ## Models
 
 `backend/model_config.py` picks models by GPU memory. Run `python -m backend.setup_models` to pull them.
@@ -134,6 +189,8 @@ SOVEREIGN_MODEL_VISION=gemma3:12b
 | `SOVEREIGN_PUBLIC_URL` | (auto: LAN IP) | Address put in the pairing QR code, for example a Tailscale URL |
 | `AUTH_COOKIE_SECURE` | `false` | Set `true` when served over HTTPS |
 | `SOVEREIGN_ALLOW_SIGNUP` | `false` | Allow more accounts after the owner account exists |
+| `SOVEREIGN_GPU_PAUSE_C` · `SOVEREIGN_GPU_RESUME_C` | `83` · `72` | Hold new jobs while the GPU is hot, until it cools to the resume point |
+| `SOVEREIGN_JOB_COOLDOWN_S` | `0` | Seconds to wait between jobs (lets fans catch up) |
 | `SOVEREIGN_GPU_WORKERS` | `1` | Jobs that may run on the GPU at the same time |
 | `SOVEREIGN_MAX_UPLOAD_MB` | `25` | Largest upload accepted |
 | `AUTH_MAX_FAILED_LOGINS` / `AUTH_LOCKOUT_SECONDS` | `5` / `300` | Lockout after repeated wrong passwords |
@@ -156,6 +213,13 @@ All endpoints except health, sign-in and pairing need a signed-in session cookie
 | `POST /pair/start` · `POST /auth/pair` | Create a QR pairing code · redeem it on the phone |
 | `GET /auth/devices` · `DELETE /auth/devices/{id}` | Signed-in devices · sign one out |
 | `GET /models/roles` | Active GPU tier and model per role |
+| `GET /auth/invite/{code}` · `POST /auth/join` | Preview an invite · create a guest account with it |
+| `GET /me/access` · `POST /me/consent` · `DELETE /me` | Your limits and privacy notice · accept the notice · delete your account and data |
+| `GET /admin/overview` | Host only: queue, GPU temperature, people, usage, invites |
+| `POST /admin/invites` · `DELETE /admin/invites/{id}` | Host only: create · revoke an invite |
+| `PATCH /admin/settings` | Host only: pause sharing, privacy mode, default daily limit |
+| `PATCH /admin/members/{user}` · `DELETE /admin/members/{user}` | Host only: limits, uploads, code, turn off · delete with all data |
+| `GET /admin/members/{user}/sessions` | Host only, team mode, guest has accepted: read a guest's chats |
 
 Example from a script:
 
@@ -204,5 +268,6 @@ The `test_*.py` files in the repository root are older integration checks. Some 
 - Wrong passwords and wrong pairing codes are rate-limited per client.
 - Uploads are limited by type and size and stored per session. Server file paths are never returned to the browser.
 - Document retrieval is filtered by owner.
+- Guests come only from invites. Invite codes have 60 bits of randomness, are stored hashed, expire and have a use limit, and wrong codes are rate-limited. A guest account cannot reach host pages; this is checked on the server, not only hidden in the app.
 - Generated code runs in Docker with networking disabled.
 - API docs are off by default.

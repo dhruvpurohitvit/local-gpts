@@ -48,7 +48,7 @@ def test_api_docs_are_hidden_by_default(anonymous):
 
 
 def test_signup_is_closed_once_an_owner_exists(anonymous):
-    assert anonymous.get("/auth/status").json() == {"needs_setup": False, "signup_open": False}
+    assert anonymous.get("/auth/status").json() == {"needs_setup": False, "signup_open": False, "invites": True}
     response = anonymous.post("/auth/signup", json={
         "username": "intruder", "name": "X", "email": "x@example.com", "password": "password123"})
     assert response.status_code == 403

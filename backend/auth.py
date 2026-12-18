@@ -171,21 +171,27 @@ def hash_password(password: str):
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def register_user(username: str, name: str, email: str, password: str):
+def validate_new_account(username: str, name: str, email: str, password: str, email_required: bool = True):
+    """Check a new account's details. Returns the cleaned (username, name, email)."""
     username = username.strip().lower()
     name = name.strip()
-    email = email.strip().lower()
-    if len(username) < 3 or not username.replace("_", "").isalnum():
-        raise ValueError("Username must be at least 3 characters and use letters, numbers, or underscores")
+    email = (email or "").strip().lower()
+    if not 3 <= len(username) <= 32 or not username.replace("_", "").isalnum() or not username.isascii():
+        raise ValueError("Username must be 3-32 characters: letters, numbers, or underscores")
     if not name:
         raise ValueError("Display name is required")
-    if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+    if (email or email_required) and ("@" not in email or "." not in email.rsplit("@", 1)[-1]):
         raise ValueError("Enter a valid email address")
     if len(password) < 8:
         raise ValueError("Password must be at least 8 characters")
-    if not signup_open():
-        raise PermissionError("Sign-up is closed. Ask the owner to enable SOVEREIGN_ALLOW_SIGNUP.")
     if db.user_exists(username):
-        raise ValueError("Username is already registered")
+        raise ValueError("Username is already taken")
+    return username, name, email
+
+
+def register_user(username: str, name: str, email: str, password: str):
+    username, name, email = validate_new_account(username, name, email, password)
+    if not signup_open():
+        raise PermissionError("Sign-up is closed. Ask the host for an invite code.")
     db.create_user(username, name, email, hash_password(password))
     return {"username": username, "name": name, "email": email}

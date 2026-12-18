@@ -415,3 +415,13 @@ def query_rag(
         owner,
         top_k
     )
+
+def delete_owner_documents(owner: str) -> None:
+    """Remove every indexed chunk that belongs to one user (account deletion)."""
+    if not owner:
+        return
+    try:
+        engine = get_rag_engine()
+    except FileNotFoundError:
+        return
+    engine.collection.delete(where={"owner": owner})

@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend import model_config, pairing
+from backend.gpu_guard import GpuGuard
+from backend.sharing import PRIVACY_TEXT, Sharing, normalise_code
 from backend.auth import (
     SESSION_COOKIE,
     authenticate,
@@ -36,6 +39,7 @@ from backend.auth import (
     signup_open,
     token_hash,
     user_settings,
+    validate_new_account,
     verify_password,
 )
 from backend.db import DEFAULT_DB_PATH, db
@@ -70,10 +74,18 @@ RAG_EXTENSIONS = {".pdf", ".txt", ".md"}
 # needs one; anything else is the static web app.
 PUBLIC_API_PATHS = {
     "/api/health", "/auth/login", "/auth/signup", "/auth/me", "/auth/status", "/auth/pair",
+    "/auth/join", "/auth/invite",
 }
 PROTECTED_PREFIXES = (
     "/auth", "/users", "/sessions", "/chat", "/jobs", "/pair", "/models", "/system",
-    "/projects", "/sentry", "/history", "/artifacts", "/download",
+    "/projects", "/sentry", "/history", "/artifacts", "/download", "/admin", "/me",
+)
+# Only the owner may use these: they change the laptop itself.
+OWNER_ONLY_PREFIXES = ("/admin",)
+# Guests may not manage models or look at the machine.
+NOT_FOR_GUESTS_PREFIXES = (
+    "/models/pull", "/models/download", "/models/load", "/models/search", "/models/files",
+    "/models/downloaded", "/system", "/sentry",
 )
 if os.getenv("SOVEREIGN_EXPOSE_DOCS", "false").lower() == "true":
     PUBLIC_API_PATHS |= {"/docs", "/openapi.json", "/redoc"}
@@ -103,6 +115,8 @@ def run_agent_job(job: dict, emit) -> dict:
     session_id = job["session_id"]
     file_path = params.get("file_path")
 
+    if file_path and params.get("allow_files", True) is False:
+        file_path = None
     if file_path and os.path.splitext(file_path)[1].lower() in RAG_EXTENSIONS:
         emit("stage", "Reading your document")
         try:
@@ -127,6 +141,7 @@ def run_agent_job(job: dict, emit) -> dict:
             "temperature": params.get("temperature", 0.0),
             "num_ctx": params.get("num_ctx", 8192),
             "system_prompt": params.get("system_prompt", ""),
+            "allow_code": params.get("allow_code", True),
         },
     ):
         label = labels.get(node_name)
@@ -155,7 +170,16 @@ def _public_artifact(artifact: dict) -> dict:
     return {key: value for key, value in artifact.items() if key != "file_path"}
 
 
-jobs = JobQueue(DEFAULT_DB_PATH, handler=run_agent_job, workers=default_workers())
+sharing = Sharing(DEFAULT_DB_PATH)
+gpu_guard = GpuGuard()
+jobs = JobQueue(
+    DEFAULT_DB_PATH,
+    handler=run_agent_job,
+    workers=default_workers(),
+    gate=gpu_guard.hold_reason,
+    blocked_lanes=sharing.paused_lanes,
+    on_finished=gpu_guard.job_finished,
+)
 
 
 @asynccontextmanager
@@ -202,6 +226,37 @@ class PairRequest(BaseModel):
     code: str
 
 
+class JoinRequest(BaseModel):
+    code: str
+    username: str
+    name: str
+    password: str
+    email: Optional[str] = ""
+    accept_privacy: bool = False
+
+
+class InviteCreate(BaseModel):
+    label: str = ""
+    expires_in_hours: float = 72
+    max_uses: int = 5
+    daily_limit: Optional[int] = None
+    allow_files: bool = True
+    allow_code: bool = False
+
+
+class MemberUpdate(BaseModel):
+    daily_limit: Optional[int] = None
+    allow_files: Optional[bool] = None
+    allow_code: Optional[bool] = None
+    disabled: Optional[bool] = None
+
+
+class ServerSettingsUpdate(BaseModel):
+    sharing_paused: Optional[bool] = None
+    privacy_mode: Optional[str] = None
+    guest_default_daily_limit: Optional[int] = None
+
+
 class SettingsUpdate(BaseModel):
     name: Optional[str] = None
     theme: Optional[str] = None
@@ -219,7 +274,7 @@ class PasswordChange(BaseModel):
 
 
 def _is_protected(path: str) -> bool:
-    if path in PUBLIC_API_PATHS:
+    if path in PUBLIC_API_PATHS or path.startswith("/auth/invite/"):
         return False
     return any(path == prefix or path.startswith(prefix + "/") for prefix in PROTECTED_PREFIXES)
 
@@ -232,7 +287,16 @@ async def require_authentication(request: Request, call_next):
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         return await call_next(request)
     try:
-        request.state.user = current_user(request.cookies.get(SESSION_COOKIE))
+        user = current_user(request.cookies.get(SESSION_COOKIE))
+        member = sharing.member(user["username"])
+        if member["disabled"]:
+            raise HTTPException(status_code=403, detail="The host has turned off your access.")
+        user["role"] = member["role"]
+        if _matches(path, OWNER_ONLY_PREFIXES) and user["role"] != "owner":
+            raise HTTPException(status_code=403, detail="Only the host can do this")
+        if _matches(path, NOT_FOR_GUESTS_PREFIXES) and user["role"] == "guest":
+            raise HTTPException(status_code=403, detail="Guests cannot manage the host's models or machine")
+        request.state.user = user
     except HTTPException as error:
         origin = request.headers.get("origin")
         headers = {"Access-Control-Allow-Credentials": "true"}
@@ -240,6 +304,10 @@ async def require_authentication(request: Request, call_next):
             headers["Access-Control-Allow-Origin"] = origin
         return JSONResponse(status_code=error.status_code, content={"detail": error.detail}, headers=headers)
     return await call_next(request)
+
+
+def _matches(path: str, prefixes: tuple) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
 
 
 @app.middleware("http")
@@ -277,7 +345,7 @@ def health():
 @app.get("/auth/status")
 def auth_status():
     """Lets the app show 'create the owner account' on a fresh install."""
-    return {"needs_setup": needs_setup(), "signup_open": signup_open()}
+    return {"needs_setup": needs_setup(), "signup_open": signup_open(), "invites": True}
 
 
 @app.post("/auth/login")
@@ -289,18 +357,24 @@ def login(credentials: LoginRequest, request: Request):
     record_login_result(throttle_key, success=bool(user))
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    member = sharing.member(username)
+    if member["disabled"]:
+        raise HTTPException(status_code=403, detail="The host has turned off your access.")
+    user["role"] = member["role"]
     token = create_session(user["username"], describe_device(request.headers.get("user-agent")))
     return _session_response({"authenticated": True, "user": user}, token)
 
 
 @app.post("/auth/signup")
 def signup(credentials: SignupRequest, request: Request):
+    first_account = needs_setup()
     try:
         user = register_user(credentials.username, credentials.name, credentials.email, credentials.password)
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    user["role"] = sharing.set_role(user["username"], "owner" if first_account else "member")["role"]
     token = create_session(user["username"], describe_device(request.headers.get("user-agent")))
     return _session_response({"authenticated": True, "user": user}, token)
 
@@ -311,7 +385,11 @@ def auth_me(request: Request):
         user = current_user(request.cookies.get(SESSION_COOKIE))
     except HTTPException:
         return {"authenticated": False, "user": None}
+    member = sharing.member(user["username"])
+    if member["disabled"]:
+        return {"authenticated": False, "user": None, "detail": "The host has turned off your access."}
     db.touch_auth_session(token_hash(request.cookies[SESSION_COOKIE]))
+    user["role"] = member["role"]
     return {"authenticated": True, "user": user}
 
 
@@ -342,6 +420,104 @@ def pair_redeem(body: PairRequest, request: Request):
     user = current_user_from_name(username)
     token = create_session(username, describe_device(request.headers.get("user-agent")))
     return _session_response({"authenticated": True, "user": user}, token)
+
+
+@app.get("/auth/invite/{code}")
+def invite_preview(code: str, request: Request):
+    """What someone with an invite link sees before creating an account."""
+    throttle_key = f"join:{request.client.host if request.client else '?'}"
+    check_login_allowed(throttle_key)
+    invite = sharing.check_invite(code)
+    record_login_result(throttle_key, success=bool(invite))
+    if not invite:
+        raise HTTPException(status_code=404, detail="This invite is not valid. It may have expired or been used up.")
+    owner = next((m for m in sharing.list_members() if m["role"] == "owner"), None)
+    mode = sharing.settings()["privacy_mode"]
+    return {
+        "host_name": (owner or {}).get("name") or "the host",
+        "label": invite["label"],
+        "daily_limit": invite["daily_limit"],
+        "allow_files": invite["allow_files"],
+        "allow_code": invite["allow_code"],
+        "expires_at": invite["expires_at"],
+        "privacy_mode": mode,
+        "privacy_text": PRIVACY_TEXT[mode],
+    }
+
+
+@app.post("/auth/join")
+def join_with_invite(body: JoinRequest, request: Request):
+    """Create a guest account with an invite code from the host."""
+    throttle_key = f"join:{request.client.host if request.client else '?'}"
+    check_login_allowed(throttle_key)
+    if not sharing.check_invite(body.code):
+        record_login_result(throttle_key, success=False)
+        raise HTTPException(status_code=400, detail="This invite is not valid. It may have expired or been used up.")
+    if not body.accept_privacy:
+        raise HTTPException(status_code=422, detail="Please accept the privacy notice to join")
+    try:
+        username, name, email = validate_new_account(
+            body.username, body.name, body.email or "", body.password, email_required=False
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    invite = sharing.use_invite(body.code)  # counts the use atomically
+    if not invite:
+        raise HTTPException(status_code=400, detail="This invite was just used up or expired")
+    record_login_result(throttle_key, success=True)
+    db.create_user(username, name, email, hash_password(body.password))
+    sharing.set_role(
+        username,
+        "guest",
+        invite_id=invite["invite_id"],
+        daily_limit=invite["daily_limit"],
+        allow_files=invite["allow_files"],
+        allow_code=invite["allow_code"],
+        consented_mode=sharing.settings()["privacy_mode"],
+        consented_at=datetime.now(timezone.utc).isoformat(),
+    )
+    log.info(f"Guest {username} joined with invite {invite['label']!r}")
+    token = create_session(username, describe_device(request.headers.get("user-agent")))
+    user = {"username": username, "name": name, "email": email, "role": "guest"}
+    return _session_response({"authenticated": True, "user": user}, token)
+
+
+# ----------------------------------------------------------------------------
+# What the signed-in person may do (limits, privacy notice), and their data
+# ----------------------------------------------------------------------------
+
+@app.get("/me/access")
+def my_access(request: Request):
+    return sharing.access(request.state.user["username"])
+
+
+@app.post("/me/consent")
+def my_consent(request: Request):
+    return sharing.record_consent(request.state.user["username"])
+
+
+@app.delete("/me")
+def delete_my_account(request: Request):
+    """A guest can leave and take their data with them (chats, uploads, indexed documents)."""
+    username = request.state.user["username"]
+    if request.state.user["role"] == "owner":
+        raise HTTPException(status_code=400, detail="The host account cannot delete itself here")
+    _delete_account_everywhere(username)
+    response = JSONResponse({"deleted": True})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+def _delete_account_everywhere(username: str) -> None:
+    removed = sharing.delete_account(username)
+    for session_id in removed["session_ids"]:
+        shutil.rmtree(_session_workspace(session_id), ignore_errors=True)
+    try:
+        from backend.rag_engine import delete_owner_documents
+
+        delete_owner_documents(username)
+    except Exception as error:
+        log.error(f"Could not remove indexed documents for {username}: {error}")
 
 
 def current_user_from_name(username: str) -> dict:
@@ -463,6 +639,12 @@ def _submit(request: Request, prompt, session_id, model_id, temperature, num_ctx
     if not prompt.strip() and not (file and file.filename):
         raise HTTPException(status_code=422, detail="Type a message or attach a file")
     username = request.state.user["username"]
+    access = sharing.access(username)
+    if not access["can_send"]:
+        status_code = 429 if access["daily_limit"] is not None and access["used_today"] >= access["daily_limit"] else 403
+        raise HTTPException(status_code=status_code, detail=access["blocked_reason"])
+    if file and file.filename and not access["allow_files"]:
+        raise HTTPException(status_code=403, detail="The host has not allowed file uploads for your account")
     session_id = _resolve_session(session_id, username)
     file_name = file_path = None
     if file and file.filename:
@@ -474,9 +656,12 @@ def _submit(request: Request, prompt, session_id, model_id, temperature, num_ctx
         "system_prompt": system_prompt,
         "file_path": file_path,
         "file_name": file_name,
+        "allow_files": access["allow_files"],
+        "allow_code": access["allow_code"],
     }
+    lane = "guest" if access["role"] == "guest" else "host"
     try:
-        return jobs.submit(username, session_id, prompt or "Describe this file.", params, file_name)
+        return jobs.submit(username, session_id, prompt or "Describe this file.", params, file_name, lane=lane)
     except OverflowError as error:
         raise HTTPException(status_code=429, detail=str(error)) from error
 
@@ -485,6 +670,10 @@ def _public_job(job: dict) -> dict:
     job = dict(job)
     job.get("params", {}).pop("file_path", None)
     job.pop("user_id", None)
+    if job.get("status") == "queued" and jobs.hold_reason:
+        job["stage"] = jobs.hold_reason
+    elif job.get("status") == "queued" and job.get("lane") == "guest" and sharing.settings()["sharing_paused"]:
+        job["stage"] = "The host paused sharing; your message will run when it resumes"
     return job
 
 
@@ -563,6 +752,112 @@ def chat_endpoint(
         detail = (finished or {}).get("error") or "The request did not finish in time"
         raise HTTPException(status_code=500, detail=detail)
     return {"success": True, "job_id": job["job_id"], **finished["result"]}
+
+
+# ----------------------------------------------------------------------------
+# Host dashboard (owner only; enforced by the middleware)
+# ----------------------------------------------------------------------------
+
+@app.get("/admin/overview")
+def admin_overview():
+    queue_state = jobs.overview()
+    return {
+        "settings": sharing.settings(),
+        "privacy_text": PRIVACY_TEXT,
+        "gpu": gpu_guard.status(),
+        "queue": queue_state,
+        "members": [
+            {key: member.get(key) for key in (
+                "username", "name", "role", "daily_limit", "allow_files", "allow_code", "disabled",
+                "used_today", "used_total", "last_seen_at", "joined_at", "consented_mode",
+            )} | {"content_visible": sharing.owner_can_read(member["username"])}
+            for member in sharing.list_members()
+        ],
+        "invites": sharing.list_invites(),
+    }
+
+
+@app.patch("/admin/settings")
+def admin_update_settings(changes: ServerSettingsUpdate):
+    try:
+        settings = sharing.update_settings(**changes.model_dump(exclude_none=True))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    jobs.notify()  # resuming sharing should start waiting guest jobs at once
+    return settings
+
+
+@app.get("/admin/invites")
+def admin_list_invites():
+    return {"invites": sharing.list_invites()}
+
+
+@app.post("/admin/invites")
+def admin_create_invite(body: InviteCreate, request: Request):
+    try:
+        invite = sharing.create_invite(created_by=request.state.user["username"], **body.model_dump())
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    url = f"{pairing.public_base_url(str(request.base_url))}/#join={invite['code']}"
+    return {**invite, "url": url, "qr_svg": pairing.qr_svg(url)}
+
+
+@app.delete("/admin/invites/{invite_id}")
+def admin_revoke_invite(invite_id: str):
+    if not sharing.revoke_invite(invite_id):
+        raise HTTPException(status_code=404, detail="Invite not found")
+    return {"revoked": True}
+
+
+def _guest_or_404(username: str) -> dict:
+    if not db.user_exists(username):
+        raise HTTPException(status_code=404, detail="User not found")
+    member = sharing.member(username)
+    if member["role"] == "owner":
+        raise HTTPException(status_code=400, detail="That is the host account")
+    return member
+
+
+@app.patch("/admin/members/{username}")
+def admin_update_member(username: str, body: MemberUpdate):
+    _guest_or_404(username)
+    if body.daily_limit is not None and not 1 <= body.daily_limit <= 10000:
+        raise HTTPException(status_code=422, detail="Daily limit must be between 1 and 10000")
+    member = sharing.update_member(username, **body.model_dump(exclude_none=True))
+    if body.disabled:
+        sharing.end_sessions(username)  # signs them out on every device right away
+    return member
+
+
+@app.delete("/admin/members/{username}")
+def admin_delete_member(username: str):
+    _guest_or_404(username)
+    _delete_account_everywhere(username)
+    return {"deleted": True}
+
+
+def _readable_guest(username: str) -> None:
+    _guest_or_404(username)
+    if not sharing.owner_can_read(username):
+        raise HTTPException(
+            status_code=403,
+            detail="This guest's conversations are private. Switch to team mode; the guest must accept it.",
+        )
+
+
+@app.get("/admin/members/{username}/sessions")
+def admin_member_sessions(username: str):
+    _readable_guest(username)
+    return {"sessions": db.get_all_sessions(user_id=username)}
+
+
+@app.get("/admin/members/{username}/history/{session_id}")
+def admin_member_history(username: str, session_id: str):
+    _readable_guest(username)
+    if not db.session_belongs_to_user(session_id, username):
+        raise HTTPException(status_code=404, detail="Session not found")
+    history = db.get_session_history(session_id)
+    return {"session_id": session_id, "message_count": len(history), "history": history}
 
 
 # ----------------------------------------------------------------------------
@@ -673,7 +968,7 @@ def gpu_status():
                 "total_bytes": memory.total,
                 "usage_ratio": memory.used / memory.total if memory.total else 0,
             })
-        return {"available": True, "devices": devices}
+        return {"available": True, "devices": devices, "guard": gpu_guard.status()}
     except Exception as error:
         return {"available": False, "devices": [], "message": str(error)}
 

@@ -98,3 +98,36 @@ footer { max-width: 1440px; margin: 18px auto 0; color: #60786b; font-size: 11px
   .message pre { overflow-x: auto; max-width: 100%; }
   .qr svg { width: 180px; height: 180px; }
 }
+
+/* ---- Sharing: join, privacy notice, guest limits, host dashboard ---- */
+.invite-facts { margin: 6px 0 16px; padding-left: 18px; color: var(--ink); line-height: 1.7; font-size: 14px; }
+.privacy-box { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 14px; background: var(--panel-light); font-size: 13px; line-height: 1.5; }
+.privacy-box.team { border-left-color: var(--orange); }
+.privacy-box p { margin: 6px 0 0; color: var(--muted); }
+.check-row { display: flex !important; align-items: center; gap: 10px; color: var(--ink) !important; font-size: 13px !important; }
+.check-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+.access-bar { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 14px; }
+.access-bar.blocked { color: #ffb19d; border-color: #854b3c; background: #301c19; }
+.host-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+.host-tile { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--panel-light); display: grid; gap: 8px; align-content: start; }
+.host-tile small { color: var(--muted); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
+.host-tile strong { font: 600 22px 'Space Grotesk'; }
+.host-tile button { justify-self: start; }
+.host-tile .muted { font-size: 12px; margin: 0; }
+.invite-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
+.invite-form label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.invite-form .primary { align-self: end; }
+.invite-list { margin-top: 16px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tag { display: inline-block; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; padding: 2px 6px; margin-left: 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); vertical-align: middle; }
+.tag.active { color: var(--accent); border-color: var(--accent); }
+.tag.revoked, .tag.expired, .tag.used-up { color: var(--orange); border-color: var(--orange); }
+.member-row.disabled { opacity: .6; }
+.text-button.danger { color: #ff8f78; }
+.viewer { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
+.session-button { width: 100%; text-align: left; color: var(--ink); background: transparent; }
+@media (max-width: 800px) {
+  .member-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .invite-form { grid-template-columns: 1fr 1fr; }
+}
+.artifact > .row-actions { display: flex; flex: 0 1 auto; justify-content: flex-end; }
