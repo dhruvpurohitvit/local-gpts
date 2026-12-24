@@ -1,5 +1,8 @@
+import secrets
+
 import pytest
 
+from backend.auth import hash_password
 from backend.db import db
 
 
@@ -7,10 +10,10 @@ from backend.db import db
 def authenticate_api_test_client(request):
     client = getattr(request.module, "client", None)
     if client is not None:
-        response = client.post(
-            "/auth/login",
-            json={"username": "admin", "password": "admin123"},
-        )
+        account = {"username": "tester", "password": secrets.token_urlsafe(12)}
+        db.create_user("tester", "Tester", "tester@example.com", hash_password(account["password"])) \
+            if not db.user_exists("tester") else db.update_user_password("tester", hash_password(account["password"]))
+        response = client.post("/auth/login", json=account)
         assert response.status_code == 200
 
 
